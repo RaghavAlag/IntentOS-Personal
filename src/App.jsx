@@ -56,7 +56,7 @@ const useTypewriter = (text, speed = 18) => {
   return displayed;
 };
 
-const API = "http://localhost:5000";
+const API = "http://127.0.0.1:5001";
 
 const PLACEHOLDERS = [
   "Open YouTube and play lofi music...",
@@ -120,20 +120,41 @@ export default function App() {
   const placeholder = useCyclePlaceholder();
   const typedMessage = useTypewriter(aiMessage);
 
+  const apiGet = useCallback(async (url, config = {}) => {
+    console.log("CALLING BACKEND", url, config?.params ?? null);
+    const response = await axios.get(url, config);
+    console.log("BACKEND RESPONSE", response);
+    return response;
+  }, []);
+
+  const apiPost = useCallback(async (url, data = {}, config = {}) => {
+    console.log("CALLING BACKEND", url, data);
+    const response = await axios.post(url, data, config);
+    console.log("BACKEND RESPONSE", response);
+    return response;
+  }, []);
+
+  const apiDelete = useCallback(async (url, config = {}) => {
+    console.log("CALLING BACKEND", url, config?.data ?? null);
+    const response = await axios.delete(url, config);
+    console.log("BACKEND RESPONSE", response);
+    return response;
+  }, []);
+
   /* Poll backend health + stats */
   useEffect(() => {
     const check = async () => {
       try {
-        await axios.get(`${API}/api/health`);
+        await apiGet(`${API}/api/health`);
         setBackendUp(true);
-        const s = await axios.get(`${API}/api/status`);
+        const s = await apiGet(`${API}/api/status`);
         setStats(s.data);
       } catch { setBackendUp(false); }
     };
     check();
     const t = setInterval(check, 15000);
     return () => clearInterval(t);
-  }, []);
+  }, [apiGet]);
 
   /* Keyboard shortcuts */
   useEffect(() => {
@@ -148,16 +169,18 @@ export default function App() {
   /* Load history */
   const loadHistory = useCallback(async () => {
     try {
-      const r = await axios.get(`${API}/api/history?limit=10`);
+      const r = await apiGet(`${API}/api/history?limit=10`);
       setHistory(r.data.history || []);
     } catch { setHistory([]); }
-  }, []);
+  }, [apiGet]);
 
   useEffect(() => { loadHistory(); }, [loadHistory]);
 
   /* Submit intent */
   const submit = useCallback(async (goal = input) => {
-    const g = goal.trim();
+    const inputValue = typeof goal === "string" ? goal : input;
+    console.log('SUBMIT TRIGGERED', inputValue);
+    const g = inputValue.trim();
     if (!g || status === "thinking") return;
     setInput("");
     setStatus("thinking");
@@ -166,8 +189,14 @@ export default function App() {
     setErrorMsg("");
 
     try {
-      const r = await axios.post(`${API}/api/intent`, { input: g });
-      const { message, actions: acts = [] } = r.data;
+      console.log('Sending to backend:', g);
+      const intentUrl = `${API}/api/intent-and-execute`;
+      const intentData = { input: g };
+      console.log("CALLING BACKEND", intentUrl, intentData);
+      const response = await apiPost(intentUrl, intentData);
+      console.log("BACKEND RESPONSE", response);
+      console.log('Response:', response);
+      const { message, actions: acts = [] } = response.data;
 
       setAiMessage(message || "On it! 🚀");
       setStatus("executing");
@@ -188,25 +217,87 @@ export default function App() {
       fireConfetti();
       loadHistory();
       // Speak result
-      try { await axios.post(`${API}/api/speak`, { text: "All tasks completed successfully!" }); } catch {}
+      try { await apiPost(`${API}/api/speak`, { text: "All tasks completed successfully!" }); } catch {}
       // Refresh stats
-      try { const s = await axios.get(`${API}/api/status`); setStats(s.data); } catch {}
-    } catch (e) {
+      try { const s = await apiGet(`${API}/api/status`); setStats(s.data); } catch {}
+    } catch (error) {
+      console.log('Error:', error);
       setStatus("error");
-      setErrorMsg(e.response?.data?.error || "Backend unreachable. Make sure Flask is running.");
+      setErrorMsg(error.response?.data?.error || "Backend unreachable. Make sure Flask is running.");
     }
-  }, [input, status, loadHistory]);
+  }, [input, status, loadHistory, apiGet, apiPost]);
 
-  const handleKey = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } };
+  const handleSubmit = useCallback(() => {
+    submit(input);
+  }, [submit, input]);
+
+  const handleKey = useCallback((e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent?.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleSubmit();
+    }
+  }, [handleSubmit]);
 
   const clearHistory = async () => {
-    try { await axios.delete(`${API}/api/history`); setHistory([]); }
+    try { await apiDelete(`${API}/api/history`); setHistory([]); }
     catch { setHistory([]); }
   };
 
   const progress = actions.length
     ? Math.round(actions.filter(a => a._status === "completed" || a._status === "failed").length / actions.length * 100)
     : 0;
+
+  const renderActionOutput = (output) => {
+    if (output === undefined || output === null || output === "") return null;
+
+    if (typeof output === "string") {
+      return (
+        <div className="mt-2 rounded-xl border border-white/10 bg-black/30 p-2 text-xs text-gray-200 whitespace-pre-wrap break-words">
+          {output}
+        </div>
+      );
+    }
+
+    if (Array.isArray(output)) {
+      return (
+        <div className="mt-2 rounded-xl border border-white/10 bg-black/30 p-2 text-xs text-gray-200">
+          <div className="space-y-1 max-h-32 overflow-y-auto">
+            {output.map((row, idx) => (
+              <div key={idx} className="rounded bg-white/5 px-2 py-1">
+                {typeof row === "object" ? JSON.stringify(row) : String(row)}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    if (typeof output === "object") {
+      if (output.cpu_percent !== undefined) {
+        return (
+          <div className="mt-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-2 text-xs text-indigo-100">
+            <p>CPU: {output.cpu_percent}% ({output.cpu_count} cores)</p>
+            <p>RAM: {output.ram_percent}% ({output.ram_used_gb}/{output.ram_total_gb} GB)</p>
+            <p>Disk: {output.disk_percent}% ({output.disk_free_gb} GB free)</p>
+            <p>Battery: {output.battery_percent}%</p>
+          </div>
+        );
+      }
+
+      return (
+        <div className="mt-2 rounded-xl border border-white/10 bg-black/30 p-2 text-xs text-gray-200">
+          <div className="space-y-1">
+            {Object.entries(output).map(([key, value]) => (
+              <p key={key}><span className="text-gray-400">{key}:</span> {typeof value === "object" ? JSON.stringify(value) : String(value)}</p>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    return null;
+  };
 
   return (
     <div className="min-h-screen bg-[#0a0a0f] text-white overflow-hidden relative flex flex-col"
@@ -298,7 +389,7 @@ export default function App() {
               />
               <motion.button
                 whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}
-                onClick={() => submit()}
+                onClick={handleSubmit}
                 disabled={!input.trim() || status === "thinking"}
                 className="shrink-0 w-10 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition-colors shadow-lg shadow-indigo-600/30"
               >
@@ -389,14 +480,7 @@ export default function App() {
                         {action.message && (
                           <p className="text-xs text-gray-500 truncate mt-0.5">{action.message}</p>
                         )}
-                        {action.output && typeof action.output === "object" && action.output.cpu_percent !== undefined && (
-                          <div className="mt-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-2 text-xs text-indigo-100">
-                            <p>💻 CPU: {action.output.cpu_percent}% ({action.output.cpu_count} cores)</p>
-                            <p>🧠 RAM: {action.output.ram_percent}% ({action.output.ram_used_gb}/{action.output.ram_total_gb} GB)</p>
-                            <p>💾 Disk: {action.output.disk_percent}% ({action.output.disk_free_gb} GB free)</p>
-                            <p>🔋 Battery: {action.output.battery_percent}%</p>
-                          </div>
-                        )}
+                        {renderActionOutput(action.output)}
                       </div>
                       <span className={`text-xs px-2 py-0.5 rounded-full shrink-0 ${
                         action._status === "completed" ? "bg-emerald-500/15 text-emerald-400" :

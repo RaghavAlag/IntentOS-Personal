@@ -3,7 +3,7 @@ IntentOS — Action Engine
 Executes ANY action on Windows. Never crashes. Always returns a result.
 """
 
-# ─── SECTION 1: Auto Package Installer ───────────────────────────────────────
+# --- SECTION 1: Auto Package Installer ---------------------------------------
 import sys
 import subprocess
 
@@ -33,11 +33,14 @@ packages = [
     ("fpdf2",        "fpdf"),
     ("comtypes",     "comtypes"),
     ("pycaw",        "pycaw"),
+    ("send2trash",   "send2trash"),
+    ("pywin32",      "win32api"),
+    ("requests",     "requests"),
 ]
 for _pkg, _imp in packages:
     ensure_package(_pkg, _imp)
 
-# ─── Imports ──────────────────────────────────────────────────────────────────
+# --- Imports ------------------------------------------------------------------
 import os
 import io
 import re
@@ -55,7 +58,7 @@ from pathlib import Path
 
 logger = logging.getLogger("intentos.engine")
 
-# ─── Helpers ──────────────────────────────────────────────────────────────────
+# --- Helpers ------------------------------------------------------------------
 
 DESKTOP = Path.home() / "Desktop"
 DOCUMENTS = Path.home() / "Documents"
@@ -98,147 +101,319 @@ def _common_user_dirs() -> list[Path]:
         home / "Music",
     ]
 
-APP_MAP = {
-    "chrome":      "chrome.exe",
-    "google":      "chrome.exe",
-    "firefox":     "firefox.exe",
-    "edge":        "msedge.exe",
-    "notepad":     "notepad.exe",
-    "explorer":    "explorer.exe",
-    "calc":        "calc.exe",
-    "calculator":  "calc.exe",
-    "paint":       "mspaint.exe",
-    "word":        "WINWORD.EXE",
-    "excel":       "EXCEL.EXE",
-    "powerpoint":  "POWERPNT.EXE",
-    "vscode":      "code.exe",
-    "code":        "code.exe",
-    "spotify":     "Spotify.exe",
-    "vlc":         "vlc.exe",
-    "cmd":         "cmd.exe",
-    "powershell":  "powershell.exe",
-    "task manager":"taskmgr.exe",
-    "taskmgr":     "taskmgr.exe",
-    "discord":     "Discord.exe",
-    "zoom":        "Zoom.exe",
-    "teams":       "Teams.exe",
-    "slack":       "slack.exe",
-    "terminal":    "wt.exe",
-    "winamp":      "winamp.exe",
-    "snipping":    "SnippingTool.exe",
+# --- Rich App Alias Map --------------------------------------------------------------
+APP_ALIASES: dict[str, list[str]] = {
+    # Browsers
+    "brave":        ["brave.exe",   "brave browser.exe"],
+    "chrome":       ["chrome.exe"],
+    "google chrome":["chrome.exe"],
+    "firefox":      ["firefox.exe"],
+    "edge":         ["msedge.exe"],
+    "opera":        ["opera.exe",   "launcher.exe"],
+    # Communication
+    "discord":      ["discord.exe"],
+    "slack":        ["slack.exe"],
+    "teams":        ["teams.exe",   "ms-teams.exe"],
+    "zoom":         ["zoom.exe",    "zoomus.exe"],
+    "telegram":     ["telegram.exe"],
+    "whatsapp":     ["whatsapp.exe"],
+    # Dev tools
+    "vscode":       ["code.exe"],
+    "vs code":      ["code.exe"],
+    "code":         ["code.exe"],
+    "visual studio":["devenv.exe"],
+    "pycharm":      ["pycharm64.exe", "pycharm.exe"],
+    "intellij":     ["idea64.exe",   "idea.exe"],
+    "android studio":["studio64.exe","studio.exe"],
+    "postman":      ["postman.exe"],
+    "git bash":     ["git-bash.exe"],
+    "wsl":          ["wsl.exe"],
+    # Media
+    "spotify":      ["spotify.exe"],
+    "vlc":          ["vlc.exe"],
+    "itunes":       ["itunes.exe"],
+    "media player": ["wmplayer.exe"],
+    # Office
+    "word":         ["WINWORD.EXE",  "winword.exe"],
+    "excel":        ["EXCEL.EXE",    "excel.exe"],
+    "powerpoint":   ["POWERPNT.EXE", "powerpnt.exe"],
+    "outlook":      ["OUTLOOK.EXE",  "outlook.exe"],
+    "onenote":      ["ONENOTE.EXE",  "onenote.exe"],
+    # Windows built-ins
+    "notepad":      ["notepad.exe"],
+    "calculator":   ["calc.exe"],
+    "calc":         ["calc.exe"],
+    "paint":        ["mspaint.exe"],
+    "explorer":     ["explorer.exe"],
+    "taskmgr":      ["taskmgr.exe"],
+    "task manager": ["taskmgr.exe"],
+    "cmd":          ["cmd.exe"],
+    "command prompt":["cmd.exe"],
+    "powershell":   ["powershell.exe"],
+    "terminal":     ["wt.exe",       "powershell.exe"],
+    "snipping":     ["SnippingTool.exe"],
+    "paint 3d":     ["PaintStudio.View.exe"],
+    # Other
+    "steam":        ["steam.exe"],
+    "epic games":   ["EpicGamesLauncher.exe"],
+    "obs":          ["obs64.exe",    "obs.exe"],
+    "obs studio":   ["obs64.exe",    "obs.exe"],
+    "blender":      ["blender.exe"],
+    "gimp":         ["gimp.exe",     "gimp-2.10.exe"],
+    "figma":        ["figma.exe"],
+    "notion":       ["notion.exe"],
+    "7zip":         ["7zFM.exe"],
+    "winrar":       ["winrar.exe"],
+    "ccleaner":     ["ccleaner.exe"],
+    "anydesk":      ["anydesk.exe"],
+    "teamviewer":   ["teamviewer.exe"],
+}
+
+# Legacy flat map (kept for backward compat)
+APP_MAP = {k: v[0] for k, v in APP_ALIASES.items()}
+
+BUILTIN_APPS = {
+    "notepad":   "notepad.exe",
+    "calculator": "calc.exe",
+    "calc":       "calc.exe",
+    "paint":      "mspaint.exe",
+    "cmd":        "cmd.exe",
+    "powershell": "powershell.exe",
+    "explorer":   "explorer.exe",
+    "taskmgr":    "taskmgr.exe",
+    "control":    "control.exe",
+    "regedit":    "regedit.exe",
+    "mspaint":    "mspaint.exe",
 }
 
 SEARCH_DIRS = [
     r"C:\Program Files",
     r"C:\Program Files (x86)",
     os.path.expandvars(r"%LOCALAPPDATA%\Programs"),
-    os.path.expandvars(r"%APPDATA%"),
     os.path.expandvars(r"%LOCALAPPDATA%"),
+    os.path.expandvars(r"%APPDATA%"),
     r"C:\Windows\System32",
-    r"C:\Windows",
 ]
 
 def _find_exe(name: str) -> str | None:
-    """Search common install dirs for an executable."""
-    exe = name if name.endswith(".exe") else name + ".exe"
+    """Quick filesystem scan limited to depth 5."""
+    exe = (name if name.lower().endswith(".exe") else name + ".exe").lower()
     for base in SEARCH_DIRS:
-        for root, _, files in os.walk(base):
-            if exe.lower() in [f.lower() for f in files]:
-                return os.path.join(root, exe)
-            # Limit depth to avoid infinite walks
+        if not os.path.isdir(base):
+            continue
+        for root, dirs, files in os.walk(base):
             depth = root[len(base):].count(os.sep)
-            if depth >= 4:
-                break
+            if depth >= 5:
+                dirs.clear()  # prune — stops os.walk descending further
+                continue
+            for f in files:
+                if f.lower() == exe:
+                    return os.path.join(root, f)
     return None
 
-# ─── SECTION 2: Action Implementations ───────────────────────────────────────
+# --- SECTION 2: Action Implementations ---------------------------------------
+
+def _registry_find_exe(normalized: str) -> str | None:
+    """
+    LAYER 1 — Windows Registry
+    Scan HKLM and HKCU SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths
+    for any key whose name contains the normalized app name.
+    Returns the full .exe path or None.
+    """
+    try:
+        import winreg
+        hives = [
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+            (winreg.HKEY_CURRENT_USER,  r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+        ]
+        for hive, reg_path in hives:
+            try:
+                key = winreg.OpenKey(hive, reg_path)
+            except OSError:
+                continue
+            count = winreg.QueryInfoKey(key)[0]
+            for i in range(count):
+                try:
+                    subkey_name = winreg.EnumKey(key, i)
+                    if normalized in subkey_name.lower():
+                        subkey = winreg.OpenKey(key, subkey_name)
+                        exe_path, _ = winreg.QueryValueEx(subkey, None)  # default value
+                        exe_path = exe_path.strip('"').strip()
+                        if exe_path and os.path.isfile(exe_path):
+                            print(f"[REGISTRY] Found: {exe_path}")
+                            return exe_path
+                except Exception:
+                    continue
+    except Exception as e:
+        print(f"[REGISTRY] Error: {e}")
+    return None
+
+
+def _filesystem_find_exe(candidates: list[str]) -> str | None:
+    """
+    LAYER 2 — Common Paths
+    Search Program Files, Program Files (x86), AppData\\Local, AppData\\Roaming
+    for any of the candidate .exe names.  Depth-limited to 6 levels.
+    Returns the first full path found or None.
+    """
+    search_bases = [
+        os.environ.get("PROGRAMFILES",   r"C:\Program Files"),
+        os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"),
+        os.environ.get("LOCALAPPDATA",  ""),
+        os.environ.get("APPDATA",        ""),
+    ]
+    candidate_lower = [c.lower() for c in candidates if c]
+
+    for base in search_bases:
+        if not base or not os.path.isdir(base):
+            continue
+        for root, dirs, files in os.walk(base):
+            depth = root[len(base):].count(os.sep)
+            if depth >= 6:
+                dirs.clear()  # prune — stops os.walk from going deeper
+                continue
+            for f in files:
+                if f.lower() in candidate_lower:
+                    full = os.path.join(root, f)
+                    print(f"[FILESYSTEM] Found: {full}")
+                    return full
+    return None
+
+
+def open_app_guaranteed(app_name: str) -> bool:
+    """
+    3-Layer app discovery engine:
+      Layer 1 — Windows Registry   (App Paths)     -> fastest, most reliable
+      Layer 2 — Common Directories  (Program Files) -> comprehensive scan
+      Layer 3 — Shell Execute / cmd start           -> OS-level last resort
+    Returns True if the app was successfully launched.
+    """
+    import psutil
+
+    query     = str(app_name or "").strip()
+    normalized = query.lower().replace(".exe", "").strip()
+    if not normalized:
+        return False
+
+    # -- Fast path: Windows built-ins (no search delay) ----------------------
+    builtin_exe = BUILTIN_APPS.get(normalized)
+    if builtin_exe:
+        try:
+            subprocess.Popen([builtin_exe])
+            print(f"[BUILTIN] Launched {builtin_exe}")
+            return True
+        except Exception as e:
+            print(f"[BUILTIN] Failed: {e}")
+
+    # -- Build candidate exe list from alias map ------------------------------
+    candidates: list[str] = []
+    for alias_key, alias_exes in APP_ALIASES.items():
+        if normalized in alias_key or alias_key in normalized:
+            candidates.extend(alias_exes)
+    # Also add the raw name itself as a candidate
+    if not normalized.endswith(".exe"):
+        candidates.append(normalized + ".exe")
+    else:
+        candidates.append(normalized)
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    unique_candidates: list[str] = []
+    for c in candidates:
+        if c.lower() not in seen:
+            seen.add(c.lower())
+            unique_candidates.append(c)
+    candidates = unique_candidates
+
+    print(f"[OPEN_APP] Searching for: {normalized!r} | candidates: {candidates}")
+
+    def _try_launch(exe_path: str) -> bool:
+        """Try to launch a confirmed path, return True on success."""
+        try:
+            subprocess.Popen([exe_path])
+            print(f"[LAUNCH] Started: {exe_path}")
+            return True
+        except Exception as e:
+            print(f"[LAUNCH] Failed ({exe_path}): {e}")
+            # Try via os.startfile as fallback
+            try:
+                os.startfile(exe_path)
+                return True
+            except Exception:
+                return False
+
+    # == LAYER 1: Registry ====================================================
+    for cand in candidates:
+        reg_path = _registry_find_exe(cand.lower().replace(".exe", ""))
+        if reg_path and _try_launch(reg_path):
+            return True
+
+    # == LAYER 2: Filesystem scan =============================================
+    fs_path = _filesystem_find_exe(candidates)
+    if fs_path and _try_launch(fs_path):
+        return True
+
+    # == LAYER 3a: cmd /c start ===============================================
+    for cand in candidates:
+        try:
+            print(f"[CMD START] Trying: start \"\" \"{cand}\"")
+            subprocess.run(
+                f'start "" "{cand}"',
+                shell=True, capture_output=True, timeout=5
+            )
+            time.sleep(1.5)
+            # Quick verify
+            token = cand.lower().replace(".exe", "")
+            for proc in psutil.process_iter(["name"]):
+                try:
+                    if token in (proc.info.get("name") or "").lower():
+                        print(f"[CMD START] Verified running: {proc.info['name']}")
+                        return True
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"[CMD START] {cand}: {e}")
+
+    # == LAYER 3b: PowerShell Get-Command =====================================
+    try:
+        for cand in candidates:
+            ps = f"(Get-Command '{cand}' -ErrorAction SilentlyContinue).Source"
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True, text=True, timeout=10
+            )
+            ps_path = r.stdout.strip()
+            if ps_path and os.path.isfile(ps_path) and _try_launch(ps_path):
+                return True
+    except Exception as e:
+        print(f"[POWERSHELL GET-COMMAND] {e}")
+
+    # == LAYER 3c: os.startfile with raw name =================================
+    try:
+        os.startfile(query)
+        print(f"[OS.STARTFILE] Tried: {query}")
+        return True
+    except Exception as e:
+        print(f"[OS.STARTFILE] {e}")
+
+    print(f"[OPEN_APP] All layers exhausted for: {normalized!r}")
+    return False
+
 
 # 1. open_app
-def action_open_app(target: str, **_) -> dict:
-    _log("open_app", target)
+def action_open_app(target: str = None, **kwargs) -> dict:
+    app_name = target or kwargs.get("app") or kwargs.get("name") or ""
+    app_name = str(app_name).strip()
+    _log("open_app", app_name)
     try:
-        app_name = str(target or "").strip()
         if not app_name:
-            return _fail("open_app requires a target app name")
-
-        normalized = app_name.lower().replace(".exe", "").strip()
-        launch_attempts = []
-
-        # 1) Requested primary strategy
-        try:
-            subprocess.Popen(["cmd", "/c", "start", "", app_name], shell=True)
-            launch_attempts.append(f"start:{app_name}")
-        except Exception:
-            pass
-
-        # 2) Recursive search in standard Windows install/user directories
-        search_roots = [
-            r"C:\Program Files",
-            r"C:\Program Files (x86)",
-            os.path.join(os.path.expanduser("~"), "AppData", "Local"),
-            os.path.join(os.path.expanduser("~"), "AppData", "Roaming"),
-        ]
-        matched_exe = None
-        for base in search_roots:
-            if not base or not os.path.isdir(base):
-                continue
-            for root, _, files in os.walk(base):
-                for filename in files:
-                    if not filename.lower().endswith(".exe"):
-                        continue
-                    stem = filename.lower().replace(".exe", "")
-                    if normalized in stem or stem in normalized:
-                        matched_exe = os.path.join(root, filename)
-                        break
-                if matched_exe:
-                    break
-            if matched_exe:
-                break
-
-        if matched_exe:
-            try:
-                subprocess.Popen([matched_exe], shell=False)
-                launch_attempts.append(f"exe:{matched_exe}")
-            except Exception:
-                pass
-
-        # 3) os.startfile fallback
-        try:
-            os.startfile(app_name)
-            launch_attempts.append(f"os.startfile:{app_name}")
-        except Exception:
-            pass
-
-        # 4) web fallback
-        try:
-            webbrowser.open(app_name)
-            launch_attempts.append(f"web:{app_name}")
-        except Exception:
-            pass
-
-        # Verify process after a short wait
-        time.sleep(2)
-        try:
-            import psutil
-            for proc in psutil.process_iter(["name", "exe"]):
-                name = (proc.info.get("name") or "").lower()
-                exe_path = (proc.info.get("exe") or "").lower()
-                if normalized in name or normalized in exe_path:
-                    return _ok(
-                        f"Opened {app_name}",
-                        {"process": proc.info.get("name"), "attempts": launch_attempts},
-                    )
-        except Exception:
-            pass
-
-        if launch_attempts:
-            return _ok(
-                f"Launch attempted for {app_name}, but process verification did not confirm startup",
-                {"attempts": launch_attempts},
-            )
-        return _fail(f"Failed to open app: {app_name}", {"attempts": launch_attempts})
+            return _fail("open_app requires an app name")
+        ok = open_app_guaranteed(app_name)
+        if ok:
+            return _ok(f"Opened {app_name}")
+        return _fail(f"Could not open {app_name}")
     except Exception as e:
-        return _fail(f"open_app error: {e}")
+        return _fail(f"open_app fatal error: {e}")
 
 
 # 2. open_url
@@ -339,22 +514,22 @@ def action_open_file(path: str = None, **kwargs) -> dict:
         or kwargs.get("target")
         or kwargs.get("filename")
         or kwargs.get("file")
-        or kwargs.get("filepath")
+        or kwargs.get("name")
     )
     _log("open_file", str(resolved_path or ""))
     try:
         if not resolved_path:
-            return _fail("open_file requires one of: path, target, filename, or file")
+            return _fail("open_file requires a path, target, filename, file, or name")
 
         resolved_path = str(resolved_path).strip()
-        if not resolved_path:
-            return _fail("open_file received an empty path/filename")
-
+        
+        # 1) Direct full path match
         p = Path(resolved_path)
-        if p.exists():
+        if p.exists() and p.is_file():
             os.startfile(str(p))
-            return _ok(f"Opened {p.name}", str(p))
+            return _ok(f"Opened file directly: {p.name}", str(p))
 
+        # 2) Recursive search
         home = Path(os.path.expanduser("~"))
         search_locations = [
             home / "Desktop",
@@ -363,22 +538,22 @@ def action_open_file(path: str = None, **kwargs) -> dict:
             home / "Pictures",
             home / "Videos",
             home / "Music",
-            Path("C:/"),
+            home,
+            Path("C:/")
         ]
-        target_name = p.name
+
+        target_name = p.name.lower()
 
         for base in search_locations:
-            if not base.exists():
-                continue
+            if not base.exists(): continue
             for root, _, files in os.walk(str(base)):
                 for fname in files:
-                    if fname.lower() == target_name.lower():
-                        found = os.path.join(root, fname)
-                        os.startfile(found)
-                        return _ok(f"Opened {fname}", found)
+                    if fname.lower() == target_name:
+                        found_path = os.path.join(root, fname)
+                        os.startfile(found_path)
+                        return _ok(f"Opened {fname}", found_path)
 
-        searched = [str(x) for x in search_locations]
-        return _fail(f"File not found: {resolved_path}", {"searched_locations": searched})
+        return _fail(f"File '{resolved_path}' not found in system search")
     except Exception as e:
         return _fail(f"open_file error: {e}")
 
@@ -1071,7 +1246,7 @@ def action_send_notification(title: str = "IntentOS", message: str = "Done!", **
 
 # 33. rename_file
 def action_rename_file(old_path: str, new_name: str, **_) -> dict:
-    _log("rename_file", f"{old_path} → {new_name}")
+    _log("rename_file", f"{old_path} -> {new_name}")
     try:
         p = Path(old_path)
         new_path = p.parent / new_name
@@ -1083,7 +1258,7 @@ def action_rename_file(old_path: str, new_name: str, **_) -> dict:
 
 # 34. move_file
 def action_move_file(source: str, destination: str, **_) -> dict:
-    _log("move_file", f"{source} → {destination}")
+    _log("move_file", f"{source} -> {destination}")
     try:
         result = shutil.move(source, destination)
         return _ok(f"Moved to: {result}")
@@ -1095,14 +1270,18 @@ def action_move_file(source: str, destination: str, **_) -> dict:
 def action_delete_file(path: str, **_) -> dict:
     _log("delete_file", path)
     try:
+        import send2trash
         p = Path(path)
         if not p.exists():
             return _fail(f"File not found: {path}")
-        if p.is_dir():
-            shutil.rmtree(str(p))
-            return _ok(f"Deleted directory: {p.name}")
-        os.remove(str(p))
-        return _ok(f"Deleted: {p.name}")
+            
+        system_paths = [os.environ.get("WINDIR", "C:\\Windows"), os.environ.get("PROGRAMFILES", "C:\\Program Files")]
+        for sp in system_paths:
+            if str(p.resolve()).lower().startswith(sp.lower()):
+                return _fail("Safety check failed: Cannot delete system or program files.")
+
+        send2trash.send2trash(str(p))
+        return _ok(f"Safely sent to recycle bin: {p.name}")
     except Exception as e:
         return _fail(f"delete_file error: {e}")
 
@@ -1273,7 +1452,7 @@ def action_wifi_info(**_) -> dict:
         return _fail(f"wifi_info error: {e}")
 
 
-# ─── SECTION 3: Dynamic Fallback Actions ──────────────────────────────────────
+# --- SECTION 3: Dynamic Fallback Actions --------------------------------------
 
 # 41. raw_command
 def action_raw_command(command: str, description: str = "", **_) -> dict:
@@ -1335,7 +1514,294 @@ def action_cannot_do(reason: str = "", **_) -> dict:
     return _fail(f"Cannot do: {reason}. {suggestion}")
 
 
-# ─── SECTION 4: Master Router ─────────────────────────────────────────────────
+# --- NEW ACTIONS ADDED --------------------------------------------------------
+
+def action_list_processes(**_) -> dict:
+    _log("list_processes", "")
+    try:
+        import psutil
+        procs = []
+        for p in psutil.process_iter(['name', 'cpu_percent', 'memory_percent']):
+            try:
+                cpu = p.info.get('cpu_percent')
+                if cpu is not None:
+                    procs.append(p.info)
+            except Exception:
+                pass
+        top = sorted(procs, key=lambda x: x.get('cpu_percent', 0) or 0, reverse=True)[:10]
+        res = [{"name": p['name'], "cpu%": round(p.get('cpu_percent',0) or 0,1), "memory%": round(p.get('memory_percent',0) or 0,1)} for p in top]
+        return _ok("Top 10 processes retrieved", res)
+    except Exception as e:
+        return _fail(f"list_processes error: {e}")
+
+def action_kill_process(name: str = None, pid: int = None, **kwargs) -> dict:
+    name = name or kwargs.get("target") or kwargs.get("app")
+    _log("kill_process", str(name or pid))
+    try:
+        if not name and not pid:
+            return _fail("kill_process requires name or pid")
+        import psutil
+        system_procs = ['system', 'registry', 'smss.exe', 'csrss.exe', 'wininit.exe', 'services.exe', 'lsass.exe', 'svchost.exe', 'explorer.exe']
+        killed = []
+        for p in psutil.process_iter(['pid', 'name']):
+            try:
+                pname = (p.info.get('name') or "").lower()
+                if pname in system_procs: continue
+                if (name and name.lower() in pname) or (pid and p.info['pid'] == int(pid)):
+                    p.kill()
+                    killed.append(p.info['name'])
+            except Exception:
+                pass
+        if killed:
+            return _ok(f"Killed processes: {', '.join(killed)}")
+        return _fail("Process not found or is a system process")
+    except Exception as e:
+        return _fail(f"kill_process error: {e}")
+
+def action_network_info(**_) -> dict:
+    _log("network_info", "")
+    try:
+        import psutil
+        import socket
+        addrs = psutil.net_if_addrs()
+        stats = psutil.net_if_stats()
+        info = {}
+        for iface, addr_list in addrs.items():
+            if stats.get(iface) and stats[iface].isup:
+                ip = next((a.address for a in addr_list if a.family == socket.AF_INET), "N/A")
+                mac = next((a.address for a in addr_list if a.family == psutil.AF_LINK), "N/A")
+                info[iface] = {"ip": ip, "mac": mac}
+        return _ok("Network info retrieved", info)
+    except Exception as e:
+        return _fail(f"network_info error: {e}")
+
+def action_toggle_wifi(enable: bool = True, **kwargs) -> dict:
+    if kwargs.get("state") == "disable" or kwargs.get("action") == "disable": enable = False
+    _log("toggle_wifi", str(enable))
+    try:
+        cmd = ['netsh', 'interface', 'set', 'interface', 'Wi-Fi', 'enable' if enable else 'disable']
+        subprocess.run(cmd, capture_output=True)
+        return _ok(f"WiFi {'enabled' if enable else 'disabled'}")
+    except Exception as e:
+        return _fail(f"toggle_wifi error: {e}")
+
+def action_sleep_computer(**_) -> dict:
+    _log("sleep_computer", "")
+    try:
+        subprocess.run(['rundll32.exe', 'powrprof.dll,SetSuspendState', '0','1','0'])
+        return _ok("Computer is going to sleep")
+    except Exception as e:
+        return _fail(f"sleep_computer error: {e}")
+
+def action_restart_computer(**_) -> dict:
+    _log("restart_computer", "")
+    try:
+        os.system("shutdown /r /t 10")
+        return _ok("Restarting in 10 seconds")
+    except Exception as e:
+        return _fail(f"restart_computer error: {e}")
+
+def action_cancel_shutdown(**_) -> dict:
+    _log("cancel_shutdown", "")
+    try:
+        os.system("shutdown /a")
+        return _ok("Shutdown/Restart cancelled")
+    except Exception as e:
+        return _fail(f"cancel_shutdown error: {e}")
+
+def action_set_brightness(value: int = 50, **_) -> dict:
+    _log("set_brightness", str(value))
+    try:
+        val = max(0, min(100, int(value)))
+        ps_cmd = f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{val})"
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True)
+        return _ok(f"Brightness set to {val}%")
+    except Exception as e:
+        return _fail(f"set_brightness error: {e}")
+
+def action_toggle_dark_mode(dark: bool = True, **kwargs) -> dict:
+    _log("toggle_dark_mode", str(dark))
+    try:
+        val = 0 if dark else 1
+        cmd = f'reg add HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize /v AppsUseLightTheme /t REG_DWORD /d {val} /f'
+        subprocess.run(cmd, shell=True, capture_output=True)
+        return _ok(f"Dark mode {'enabled' if dark else 'disabled'}")
+    except Exception as e:
+        return _fail(f"toggle_dark_mode error: {e}")
+
+def action_create_folder(path: str = None, name: str = None, **kwargs) -> dict:
+    folder_name = name or kwargs.get("target") or "New Folder"
+    folder_path = path or os.path.join(os.path.expanduser("~"), "Desktop", folder_name)
+    _log("create_folder", folder_path)
+    try:
+        os.makedirs(folder_path, exist_ok=True)
+        return _ok(f"Folder created at {folder_path}")
+    except Exception as e:
+        return _fail(f"create_folder error: {e}")
+
+def action_copy_file(source: str = None, destination: str = None, **kwargs) -> dict:
+    _log("copy_file", f"{source} -> {destination}")
+    try:
+        if not source or not destination: return _fail("copy_file requires source and destination")
+        shutil.copy2(source, destination)
+        return _ok(f"Copied to {destination}")
+    except Exception as e:
+        return _fail(f"copy_file error: {e}")
+
+def action_get_clipboard(**_) -> dict:
+    _log("get_clipboard", "")
+    try:
+        import pyperclip
+        content = pyperclip.paste()
+        return _ok("Clipboard content retrieved", content)
+    except Exception as e:
+        return _fail(f"get_clipboard error: {e}")
+
+def action_clear_temp(**_) -> dict:
+    _log("clear_temp", "")
+    try:
+        import send2trash
+        temp_dir = os.environ.get('TEMP')
+        if not temp_dir or not os.path.exists(temp_dir): return _fail("TEMP directory not found")
+        freed = 0
+        for item in os.listdir(temp_dir):
+            item_path = os.path.join(temp_dir, item)
+            try:
+                size = os.path.getsize(item_path) if os.path.isfile(item_path) else sum(os.path.getsize(os.path.join(dirpath, filename)) for dirpath, _, filenames in os.walk(item_path) for filename in filenames)
+                send2trash.send2trash(item_path)
+                freed += size
+            except Exception:
+                pass
+        return _ok(f"Cleared TEMP folder. Freed approx {freed // (1024*1024)} MB")
+    except Exception as e:
+        return _fail(f"clear_temp error: {e}")
+
+def _notify_alarm(msg):
+    try:
+        from plyer import notification
+        import winsound
+        notification.notify(title="IntentOS Alarm/Timer", message=msg, app_name="IntentOS", timeout=10)
+        winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS)
+    except Exception:
+        pass
+
+def action_set_alarm(message: str = "Alarm!", minutes: float = 1, **kwargs) -> dict:
+    _log("set_alarm", f"{minutes} min: {message}")
+    try:
+        import threading
+        t = threading.Timer(float(minutes) * 60, _notify_alarm, args=[message])
+        t.start()
+        return _ok(f"Alarm set for {minutes} minutes from now")
+    except Exception as e:
+        return _fail(f"set_alarm error: {e}")
+
+def action_start_timer(minutes: float = 5, **kwargs) -> dict:
+    _log("start_timer", str(minutes))
+    try:
+        import threading
+        t = threading.Timer(float(minutes) * 60, _notify_alarm, args=[f"Timer for {minutes} minutes finished!"])
+        t.start()
+        return _ok(f"Timer started for {minutes} minutes")
+    except Exception as e:
+        return _fail(f"start_timer error: {e}")
+
+def _run_pomodoro():
+    import threading
+    import time
+    def _pomo():
+        _notify_alarm("Pomodoro started! Focus for 25 minutes.")
+        time.sleep(25 * 60)
+        _notify_alarm("Pomodoro work session complete! Take a 5 minute break.")
+        time.sleep(5 * 60)
+        _notify_alarm("Pomodoro break over! Ready to start again?")
+    threading.Thread(target=_pomo, daemon=True).start()
+
+def action_pomodoro(**_) -> dict:
+    _log("pomodoro", "")
+    try:
+        _run_pomodoro()
+        return _ok("Pomodoro session started (25m work / 5m break)")
+    except Exception as e:
+        return _fail(f"pomodoro error: {e}")
+
+def action_media_play_pause(**_) -> dict:
+    _log("media_play_pause", "")
+    try:
+        import pyautogui
+        pyautogui.press('playpause')
+        return _ok("Media toggled")
+    except Exception as e:
+        return _fail(f"media_play_pause error: {e}")
+
+def action_next_track(**_) -> dict:
+    _log("next_track", "")
+    try:
+        import pyautogui
+        pyautogui.press('nexttrack')
+        return _ok("Next track")
+    except Exception as e:
+        return _fail(f"next_track error: {e}")
+
+def action_previous_track(**_) -> dict:
+    _log("previous_track", "")
+    try:
+        import pyautogui
+        pyautogui.press('prevtrack')
+        return _ok("Previous track")
+    except Exception as e:
+        return _fail(f"previous_track error: {e}")
+
+def action_show_desktop(**_) -> dict:
+    _log("show_desktop", "")
+    try:
+        import pyautogui
+        pyautogui.hotkey('win', 'd')
+        return _ok("Showing desktop")
+    except Exception as e:
+        return _fail(f"show_desktop error: {e}")
+
+def action_minimize_all(**_) -> dict:
+    _log("minimize_all", "")
+    try:
+        import pyautogui
+        pyautogui.hotkey('win', 'd')
+        return _ok("Minimized all windows")
+    except Exception as e:
+        return _fail(f"minimize_all error: {e}")
+
+def action_disk_cleanup(**_) -> dict:
+    _log("disk_cleanup", "")
+    try:
+        subprocess.run(['cleanmgr', '/sagerun:1'])
+        return _ok("Disk cleanup initiated")
+    except Exception as e:
+        return _fail(f"disk_cleanup error: {e}")
+
+def action_get_ip_address(**_) -> dict:
+    _log("get_ip_address", "")
+    try:
+        import requests
+        ip = requests.get('https://api.ipify.org', timeout=5).text
+        return _ok(f"Public IP retrieved: {ip}", ip)
+    except Exception as e:
+        return _fail(f"get_ip_address error: {e}")
+
+def action_type_and_search(query: str = None, **kwargs) -> dict:
+    q = query or kwargs.get("target") or ""
+    _log("type_and_search", q)
+    try:
+        import pyautogui
+        import time
+        pyautogui.hotkey('win', 's')
+        time.sleep(0.5)
+        pyautogui.typewrite(q, interval=0.05)
+        pyautogui.press('enter')
+        return _ok(f"Searched OS for: {q}")
+    except Exception as e:
+        return _fail(f"type_and_search error: {e}")
+
+# --- SECTION 4: Master Router -------------------------------------------------
+
 
 _ACTION_MAP = {
     # Named actions
@@ -1383,6 +1849,30 @@ _ACTION_MAP = {
     "copy_to_clipboard":  action_copy_to_clipboard,
     "empty_trash":        action_empty_trash,
     "wifi_info":          action_wifi_info,
+    "list_processes":     action_list_processes,
+    "kill_process":       action_kill_process,
+    "network_info":       action_network_info,
+    "toggle_wifi":        action_toggle_wifi,
+    "sleep_computer":     action_sleep_computer,
+    "restart_computer":   action_restart_computer,
+    "cancel_shutdown":    action_cancel_shutdown,
+    "set_brightness":     action_set_brightness,
+    "toggle_dark_mode":   action_toggle_dark_mode,
+    "create_folder":      action_create_folder,
+    "copy_file":          action_copy_file,
+    "get_clipboard":      action_get_clipboard,
+    "clear_temp":         action_clear_temp,
+    "set_alarm":          action_set_alarm,
+    "start_timer":        action_start_timer,
+    "pomodoro":           action_pomodoro,
+    "media_play_pause":   action_media_play_pause,
+    "next_track":         action_next_track,
+    "previous_track":     action_previous_track,
+    "show_desktop":       action_show_desktop,
+    "minimize_all":       action_minimize_all,
+    "disk_cleanup":       action_disk_cleanup,
+    "get_ip_address":     action_get_ip_address,
+    "type_and_search":    action_type_and_search,
     # Dynamic
     "raw_command":        action_raw_command,
     "python_script":      action_python_script,
@@ -1393,7 +1883,7 @@ _ACTION_MAP = {
 }
 
 
-# ─── PART 3: Smart App Finder ─────────────────────────────────────────────────
+# --- PART 3: Smart App Finder -------------------------------------------------
 
 _REGISTRY_ROOTS = [
     (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", True),
@@ -1471,7 +1961,7 @@ def find_app_path(app_name: str) -> str | None:
         return None
 
 
-# ─── New Action: play_music ───────────────────────────────────────────────────
+# --- New Action: play_music ---------------------------------------------------
 
 def action_play_music(query: str = "", **_) -> dict:
     _log("play_music", query)
@@ -1487,7 +1977,7 @@ def action_play_music(query: str = "", **_) -> dict:
         return _fail(f"play_music error: {e}")
 
 
-# ─── New Action: open_recent_file ────────────────────────────────────────────
+# --- New Action: open_recent_file --------------------------------------------
 
 def action_open_recent_file(**_) -> dict:
     _log("open_recent_file")
@@ -1515,7 +2005,7 @@ def action_open_recent_file(**_) -> dict:
         return _fail(f"open_recent_file error: {e}")
 
 
-# ─── PART 2: Universal Dynamic Executor ──────────────────────────────────────
+# --- PART 2: Universal Dynamic Executor --------------------------------------
 
 # Maps natural-language patterns to PowerShell one-liners
 _PS_PATTERN_MAP = [
@@ -1574,7 +2064,7 @@ _PY_PATTERN_MAP = [
     (["date", "time", "datetime"],
      "from datetime import datetime\nprint(datetime.now().strftime('%A, %B %d %Y %I:%M %p'))"),
     (["list files", "show files", "desktop files"],
-     "import os\nfrom pathlib import Path\nfiles=list(Path.home().joinpath('Desktop').iterdir())\nfor f in sorted(files):\n    print(('📁 ' if f.is_dir() else '📄 ')+f.name)"),
+     "import os\nfrom pathlib import Path\nfiles=list(Path.home().joinpath('Desktop').iterdir())\nfor f in sorted(files):\n    print(('[DIR] ' if f.is_dir() else '[FILE] ')+f.name)"),
 ]
 
 
@@ -1681,12 +2171,12 @@ def universal_executor(user_request: str) -> dict:
     )
 
 
-# ─── Updated execute_action (replaces old one) ───────────────────────────────
+# --- Updated execute_action (replaces old one) -------------------------------
 
 def execute_action(action_dict: dict) -> dict:
     """
     Master router. NEVER raises — always returns a result dict.
-    Unknown action types → universal_executor → never gives up early.
+    Unknown action types -> universal_executor -> never gives up early.
     """
     if not isinstance(action_dict, dict):
         return _fail(f"Invalid action (expected dict, got {type(action_dict).__name__})")

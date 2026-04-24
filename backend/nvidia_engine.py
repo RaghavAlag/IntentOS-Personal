@@ -12,6 +12,14 @@ import json
 import logging
 import traceback
 from pathlib import Path
+import subprocess
+import sys
+
+try:
+    import openai  # noqa: F401
+except ImportError:
+    subprocess.run([sys.executable, "-m", "pip", "install", "openai"])
+    import openai  # noqa: F401
 
 from dotenv import load_dotenv
 

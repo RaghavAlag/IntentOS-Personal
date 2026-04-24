@@ -1,16 +1,20 @@
 """
 IntentOS — Flask Backend (Production)
-Groq-powered intent engine that converts natural language goals
-into executable Windows actions.
+Hybrid AI Pipeline:
+  PRIMARY  : Gemini 1.5 Flash (google-genai SDK) — fast, free, high limit
+  SECONDARY: NVIDIA NIM (openai-compat) — content creation (write/generate/report)
+  FALLBACK : Groq llama-3.1-8b-instant — emergency safety net
 """
 
 import os
 import json
 import time
+import re
 import logging
 import threading
 import subprocess
 import traceback
+import concurrent.futures
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +22,17 @@ from pathlib import Path
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from groq import Groq
+from openai import OpenAI as OpenAIClient
 from dotenv import load_dotenv
+
+# google-genai (new SDK) — imported lazily in init block below
+try:
+    from google import genai as _google_genai
+    from google.genai import types as _google_types
+    GOOGLE_GENAI_SDK_AVAILABLE = True
+except ImportError:
+    _google_genai = _google_types = None
+    GOOGLE_GENAI_SDK_AVAILABLE = False
 
 # Action engine — executes Windows actions
 try:
@@ -47,14 +61,14 @@ except ImportError as _nve:
     NVIDIA_AVAILABLE = False
     logging.getLogger("intentos").warning(f"nvidia_engine not available: {_nve}")
 
-# ─── Environment ──────────────────────────────────────────────────────────────
+# --- Environment --------------------------------------------------------------
 # Walk up from backend/ to find .env in project root
 _BASE_DIR = Path(__file__).resolve().parent
 _ROOT_DIR = _BASE_DIR.parent
 load_dotenv(dotenv_path=_ROOT_DIR / ".env")
 load_dotenv(dotenv_path=_BASE_DIR / ".env")  # Also check backend/.env as fallback
 
-# ─── Logging ──────────────────────────────────────────────────────────────────
+# --- Logging ------------------------------------------------------------------
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
@@ -62,16 +76,53 @@ logging.basicConfig(
 )
 logger = logging.getLogger("intentos")
 
-# ─── Groq Client ──────────────────────────────────────────────────────────────
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL   = "llama-3.3-70b-versatile"
+# --- Gemini Client (PRIMARY — google-genai SDK) -------------------------------
+# Uses gemini-flash-latest alias which resolves to the newest available flash model.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL   = "gemini-flash-latest"  # Stable alias confirmed working
 
-if not GROQ_API_KEY:
-    logger.error("GROQ_API_KEY is not set. Check your .env file.")
+gemini_client = None
+if GEMINI_API_KEY and GOOGLE_GENAI_SDK_AVAILABLE:
+    try:
+        gemini_client = _google_genai.Client(api_key=GEMINI_API_KEY)
+        logger.info(f"[AI] Gemini PRIMARY ready. Model: {GEMINI_MODEL}")
+    except Exception as _ge:
+        logger.error(f"[AI] Gemini init failed: {_ge}")
+        gemini_client = None
+elif not GOOGLE_GENAI_SDK_AVAILABLE:
+    logger.warning("[AI] google-genai SDK not installed. Run: pip install google-genai")
+else:
+    logger.error("[AI] GEMINI_API_KEY not set. Check your .env file.")
 
+# --- NVIDIA NIM (SECONDARY — content creation) --------------------------------
+# Used ONLY for heavy content: write, create, generate, report
+NVIDIA_API_KEY  = os.getenv("NVIDIA_API_KEY")
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+NVIDIA_NIM_MODEL = "meta/llama-3.3-70b-instruct"  # Reliable NVIDIA NIM model
+
+nvidia_nim_client = None
+if NVIDIA_API_KEY:
+    try:
+        nvidia_nim_client = OpenAIClient(
+            api_key=NVIDIA_API_KEY,
+            base_url=NVIDIA_BASE_URL,
+        )
+        logger.info(f"[AI] NVIDIA NIM SECONDARY ready. Model: {NVIDIA_NIM_MODEL}")
+    except Exception as _nve:
+        logger.error(f"[AI] NVIDIA NIM init failed: {_nve}")
+        nvidia_nim_client = None
+else:
+    logger.warning("[AI] NVIDIA_API_KEY not set — content creation will fall back to Gemini.")
+
+# --- Groq Client (EMERGENCY FALLBACK) ----------------------------------------
+GROQ_API_KEY        = os.getenv("GROQ_API_KEY")
+GROQ_MODEL          = "llama-3.1-8b-instant"
+GROQ_FALLBACK_MODEL = "llama-3.1-8b-instant"
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
+if GROQ_API_KEY:
+    logger.info(f"[AI] Groq FALLBACK ready. Model: {GROQ_MODEL}")
 
-# ─── System Prompt ────────────────────────────────────────────────────────────
+# --- System Prompt ------------------------------------------------------------
 SYSTEM_PROMPT = """
 You are IntentOS, an AI that controls a Windows computer by converting 
 user goals into executable actions.
@@ -110,6 +161,31 @@ KNOWN ACTION TYPES (use these when they fit):
 - shutdown_timer: schedule shutdown
 - volume_fade: gradually lower volume
 - convert_image: convert image format
+- list_processes: list top running processes
+- kill_process: kill process by name or PID
+- network_info: get IP, MAC, and wifi info
+- toggle_wifi: enable or disable wifi
+- sleep_computer: put computer to sleep
+- restart_computer: restart the computer
+- cancel_shutdown: cancel pending shutdown
+- set_brightness: set screen brightness
+- toggle_dark_mode: toggle Windows dark mode
+- create_folder: create a new folder
+- delete_file: safely send file to recycle bin
+- copy_file: copy file from source to destination
+- get_clipboard: get text from clipboard
+- clear_temp: clear temporary files
+- set_alarm: set an alarm with message
+- start_timer: start a countdown timer
+- pomodoro: start a 25m focus / 5m break timer
+- media_play_pause: play/pause media
+- next_track: skip to next track
+- previous_track: go to previous track
+- show_desktop: show desktop
+- minimize_all: minimize all windows
+- disk_cleanup: run windows disk cleanup
+- get_ip_address: get public IP address
+- type_and_search: open windows search and type query
 
 DYNAMIC FALLBACK (MOST IMPORTANT RULE):
 If the user asks for ANYTHING not covered above, you MUST:
@@ -159,7 +235,7 @@ RULES:
 - Return ONLY valid JSON, no markdown, no explanation
 """
 
-# ─── App Factory ──────────────────────────────────────────────────────────────
+# --- App Factory --------------------------------------------------------------
 
 def create_app() -> Flask:
     app = Flask(__name__)
@@ -169,6 +245,7 @@ def create_app() -> Flask:
         "total_intents_processed": 0,
         "successful_intents": 0,
     }
+    ai_state = {"active_model": "gemini" if gemini_client else ("nvidia_nim" if nvidia_nim_client else ("groq" if groq_client else "none"))}
 
     # Allow requests from Electron renderer (localhost in dev, file:// in prod)
     CORS(app, resources={
@@ -207,7 +284,7 @@ def create_app() -> Flask:
             ).strip()
         plan = json.loads(cleaned)
         if not isinstance(plan, dict):
-            raise ValueError("Groq response is not an object")
+            raise ValueError("AI response is not an object")
         plan.setdefault("intent", "User goal")
         plan.setdefault("message", "Processing your request...")
         plan.setdefault("actions", [])
@@ -215,21 +292,200 @@ def create_app() -> Flask:
             plan["actions"] = []
         return plan
 
-    # ── Health ─────────────────────────────────────────────────────────────
+    def _normalize_plan(plan: dict) -> dict:
+        if not isinstance(plan, dict):
+            raise ValueError("AI plan is not an object")
+        plan.setdefault("intent", "User goal")
+        plan.setdefault("message", "Processing your request...")
+        plan.setdefault("actions", [])
+        if not isinstance(plan["actions"], list):
+            plan["actions"] = []
+        return plan
+
+    def _run_with_timeout(fn, timeout_sec: int):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(fn)
+            return future.result(timeout=timeout_sec)
+
+    def try_gemini(user_input: str) -> dict | None:
+        """PRIMARY: Call Gemini Flash for intent parsing. Returns plan dict or None."""
+        if gemini_client is None:
+            print("[GEMINI] Skipped — client not initialised")
+            return None
+        try:
+            prompt = f"{SYSTEM_PROMPT.strip()}\n\nUser request: {user_input}"
+            response = _run_with_timeout(
+                lambda: gemini_client.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=prompt,
+                    config=_google_types.GenerateContentConfig(
+                        temperature=0.2,
+                        max_output_tokens=2048,
+                        response_mime_type="application/json",
+                    ),
+                ),
+                15,
+            )
+            raw = (getattr(response, "text", "") or "").strip()
+            plan = _normalize_plan(parse_plan_response(raw))
+            print("[GEMINI] [OK] Success")
+            return plan
+        except Exception as exc:
+            logger.error(f"[GEMINI] API call failed: {exc}")
+            logger.debug(traceback.format_exc())
+            print("[GEMINI] [X] Failed")
+            return None
+
+    def try_nvidia_nim(user_input: str) -> dict | None:
+        """SECONDARY: Call NVIDIA NIM for content-heavy requests. Returns plan dict or None."""
+        if nvidia_nim_client is None:
+            print("[NVIDIA NIM] Skipped — client not initialised")
+            return None
+        try:
+            completion = _run_with_timeout(
+                lambda: nvidia_nim_client.chat.completions.create(
+                    model=NVIDIA_NIM_MODEL,
+                    messages=[
+                        {"role": "system", "content": SYSTEM_PROMPT.strip()},
+                        {"role": "user",   "content": user_input},
+                    ],
+                    temperature=0.2,
+                    max_tokens=2048,
+                    top_p=1,
+                    stream=False,
+                ),
+                30,
+            )
+            raw = (completion.choices[0].message.content or "").strip()
+            plan = _normalize_plan(parse_plan_response(raw))
+            print("[NVIDIA NIM] [OK] Success")
+            return plan
+        except Exception as exc:
+            logger.error(f"[NVIDIA NIM] API call failed: {exc}")
+            logger.debug(traceback.format_exc())
+            print("[NVIDIA NIM] [X] Failed")
+            return None
+
+    def try_groq(user_input: str) -> dict | None:
+        """EMERGENCY FALLBACK: Groq llama-3.1-8b-instant."""
+        if groq_client is None:
+            print("[GROQ] Skipped — client not initialised")
+            return None
+        for model_name in [GROQ_MODEL, GROQ_FALLBACK_MODEL]:
+            try:
+                _m = model_name  # capture for lambda closure
+                completion = _run_with_timeout(
+                    lambda: groq_client.chat.completions.create(
+                        model=_m,
+                        messages=[
+                            {"role": "system", "content": SYSTEM_PROMPT.strip()},
+                            {"role": "user",   "content": user_input},
+                        ],
+                        temperature=0.2,
+                        max_tokens=2048,
+                        top_p=1,
+                        stream=False,
+                        response_format={"type": "json_object"},
+                    ),
+                    10,
+                )
+                raw = (completion.choices[0].message.content or "").strip()
+                plan = _normalize_plan(parse_plan_response(raw))
+                print(f"[GROQ] [OK] Success ({model_name})")
+                return plan
+            except Exception as exc:
+                logger.error(f"[GROQ] API call failed ({model_name}): {exc}")
+                logger.debug(traceback.format_exc())
+        print("[GROQ] [X] Failed")
+        return None
+
+    # Legacy shim — old nvidia_engine module calls (non-NIM)
+    def try_nvidia(user_input: str) -> dict | None:
+        if not (NVIDIA_AVAILABLE and nv):
+            return try_nvidia_nim(user_input)
+        try:
+            plan = _run_with_timeout(lambda: nv.analyze_complex_intent(user_input), 30)
+            if plan:
+                return _normalize_plan(plan)
+        except Exception:
+            pass
+        return try_nvidia_nim(user_input)
+
+    # Keywords that trigger the NVIDIA NIM content-generation route
+    _CONTENT_KEYWORDS = {
+        "create", "write", "generate", "report",
+        "document", "essay", "presentation",
+        "summarize", "draft", "compose", "letter",
+        "email", "article", "plan",
+    }
+
+    def route_to_ai(user_input: str) -> tuple[dict | None, str]:
+        """
+        Hybrid routing logic:
+          Content keywords  -> NVIDIA NIM first, then Gemini, then Groq
+          Everything else   -> Gemini first, then NVIDIA NIM, then Groq
+        If all fail -> return (None, 'all_failed').
+        """
+        lower = user_input.lower()
+        is_content = any(kw in lower for kw in _CONTENT_KEYWORDS)
+
+        if is_content:
+            print("[AI ROUTER] Content task -> NVIDIA NIM")
+            result = try_nvidia_nim(user_input)
+            if result:
+                return result, "nvidia_nim"
+            print("[AI ROUTER] NVIDIA NIM failed -> Gemini fallback")
+            result = try_gemini(user_input)
+            if result:
+                return result, "gemini"
+        else:
+            print("[AI ROUTER] Simple task -> Gemini")
+            result = try_gemini(user_input)
+            if result:
+                return result, "gemini"
+            print("[AI ROUTER] Gemini failed -> NVIDIA NIM fallback")
+            result = try_nvidia_nim(user_input)
+            if result:
+                return result, "nvidia_nim"
+
+        # Emergency: try Groq as last resort for any request
+        print("[AI ROUTER] All primary engines failed -> Groq emergency fallback")
+        result = try_groq(user_input)
+        if result:
+            return result, "groq"
+
+        return None, "all_failed"
+
+    # -- Health -------------------------------------------------------------
 
     @app.get("/api/health")
     def health():
-        """Returns service status. Used by Electron to poll on startup."""
+        """Detailed connectivity status for all AI engines and the action engine."""
         return jsonify({
-            "status":       "running",
-            "version":      "1.0",
-            "groq_model":   GROQ_MODEL,
-            "nvidia_model": "nvidia/llama-3.1-nemotron-ultra-253b-v1",
-            "groq_ready":   groq_client is not None,
-            "nvidia_ready": NVIDIA_AVAILABLE,
+            "status":          "running",
+            "version":         "2.0",
+            "pipeline": {
+                "primary":     {"engine": "Gemini Flash",  "model": GEMINI_MODEL,     "ready": gemini_client is not None},
+                "secondary":   {"engine": "NVIDIA NIM",    "model": NVIDIA_NIM_MODEL,  "ready": nvidia_nim_client is not None},
+                "fallback":    {"engine": "Groq",          "model": GROQ_MODEL,        "ready": groq_client is not None},
+            },
+            "action_engine":   ACTION_ENGINE_AVAILABLE,
+            "memory":          MEMORY_AVAILABLE,
+            "active_model":    ai_state["active_model"],
+            "content_keywords": sorted(_CONTENT_KEYWORDS),
         })
 
-    # ── Intent ─────────────────────────────────────────────────────────────
+    @app.get("/api/status")
+    def status():
+        """Compatibility endpoint for frontend polling."""
+        return jsonify({
+            "status": "running",
+            "active_model": ai_state["active_model"],
+            "memory_items": len(ai_state.get("memory", [])),
+            "requests_handled": len(ai_state.get("history", [])),
+        })
+
+    # -- Intent -------------------------------------------------------------
 
     @app.post("/api/intent")
     def process_intent():
@@ -247,7 +503,7 @@ def create_app() -> Flask:
               "actions": [ ... ]
             }
         """
-        # ── Validate request ──────────────────────────────────────────────
+        # -- Validate request ----------------------------------------------
         if not request.is_json:
             return jsonify({
                 "error": "Content-Type must be application/json"
@@ -267,61 +523,20 @@ def create_app() -> Flask:
                 "error": "Input too long. Maximum 2000 characters."
             }), 400
 
-        # ─── AI Routing: NVIDIA for complex / Groq for simple ────────────────
+        # --- AI Routing: 3-tier intelligent router ---------------------------
         logger.info(f"Processing intent: {user_input!r}")
         start_perf = time.perf_counter()
 
-        plan = None
-        ai_engine_used = "none"
-
-        # Step 1: Try NVIDIA for complex or creative requests
-        if NVIDIA_AVAILABLE and nv and nv.is_complex_intent(user_input):
-            logger.info("Routing to NVIDIA NIM (complex intent detected)")
-            try:
-                plan = nv.analyze_complex_intent(user_input)
-                if plan:
-                    ai_engine_used = "nvidia"
-                    logger.info(f"NVIDIA plan: '{plan.get('intent')}' → {len(plan.get('actions', []))} actions")
-                else:
-                    logger.warning("NVIDIA returned None — falling back to Groq")
-            except Exception as nv_exc:
-                logger.error(f"NVIDIA call error: {nv_exc} — falling back to Groq")
-                plan = None
-
-        # Step 2: Groq fallback (or primary for simple intents)
-        if plan is None:
-            if groq_client is None:
-                return jsonify({
-                    "error": "No AI engine available. Check GROQ_API_KEY in .env.",
-                }), 503
-
-            logger.info("Routing to Groq (simple intent or NVIDIA fallback)")
-            try:
-                completion = groq_client.chat.completions.create(
-                    model=GROQ_MODEL,
-                    messages=[
-                        {"role": "system", "content": SYSTEM_PROMPT.strip()},
-                        {"role": "user",   "content": user_input},
-                    ],
-                    temperature=0.2,
-                    max_tokens=2048,
-                    top_p=1,
-                    stream=False,
-                    response_format={"type": "json_object"},
-                )
-                raw_content = completion.choices[0].message.content or ""
-                plan = parse_plan_response(raw_content)
-                ai_engine_used = "groq"
-            except Exception as exc:
-                logger.error(f"Groq API call failed: {exc}")
-                logger.debug(traceback.format_exc())
-                return jsonify({
-                    "error": "All AI engines failed. Please try again.",
-                    "detail": str(exc),
-                }), 502
+        plan, ai_engine_used = route_to_ai(user_input)
+        if not plan:
+            logger.error("All AI engines failed for /api/intent")
+            return jsonify({
+                "error": "All AI engines unavailable. Please wait 60 seconds and try again."
+            }), 502
+        ai_state["active_model"] = ai_engine_used
 
         logger.info(
-            f"[{ai_engine_used.upper()}] Intent: '{plan['intent']}' → {len(plan['actions'])} action(s)"
+            f"[{ai_engine_used.upper()}] Intent: '{plan['intent']}' -> {len(plan['actions'])} action(s)"
         )
         action_results = []
         overall_success = True
@@ -403,7 +618,7 @@ def create_app() -> Flask:
 
         return jsonify(response_payload), 200
 
-    # ── Execute actions ────────────────────────────────────────────────────
+    # -- Execute actions ----------------------------------------------------
 
     @app.post("/api/execute")
     def execute_actions():
@@ -544,20 +759,39 @@ def create_app() -> Flask:
             if content:
                 source = "nvidia"
 
-        if not content:
-            # Groq fallback
-            if groq_client:
-                try:
-                    prompt = f"Write a professional {doc_type} about: {topic}. Details: {details or 'none'}"
-                    r = groq_client.chat.completions.create(
-                        model=GROQ_MODEL,
-                        messages=[{"role": "user", "content": prompt}],
-                        temperature=0.5, max_tokens=3000,
-                    )
-                    content = r.choices[0].message.content or ""
-                    source  = "groq"
-                except Exception as exc:
-                    logger.error(f"generate_document Groq fallback failed: {exc}")
+        prompt = f"Write a professional {doc_type} about: {topic}. Details: {details or 'none'}"
+
+        if not content and gemini_model:
+            print("[AI] Trying Gemini first...")
+            try:
+                r = gemini_model.generate_content(
+                    prompt,
+                    generation_config={"temperature": 0.5, "max_output_tokens": 3000},
+                )
+                content = (getattr(r, "text", "") or "").strip()
+                if content:
+                    source = "gemini"
+            except Exception as exc:
+                logger.error(f"generate_document Gemini failed: {exc}")
+
+        if not content and groq_client:
+            print("[AI] Gemini failed, trying Groq...")
+            try:
+                r = groq_client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.5, max_tokens=3000,
+                )
+                content = r.choices[0].message.content or ""
+                source  = "groq"
+            except Exception as exc:
+                logger.error(f"generate_document Groq fallback failed: {exc}")
+
+        if not content and NVIDIA_AVAILABLE and nv:
+            print("[AI] Groq failed, trying NVIDIA...")
+            content = nv.generate_smart_document(doc_type, topic, details)
+            if content:
+                source = "nvidia"
 
         if not content:
             return jsonify({"error": "All AI engines failed to generate document"}), 502
@@ -586,12 +820,21 @@ def create_app() -> Flask:
         content = None
         source  = "none"
 
-        if NVIDIA_AVAILABLE and nv:
-            content = nv.handle_creative_writing(task)
-            if content:
-                source = "nvidia"
+        if not content and gemini_model:
+            print("[AI] Trying Gemini first...")
+            try:
+                r = gemini_model.generate_content(
+                    task,
+                    generation_config={"temperature": 0.6, "max_output_tokens": 3000},
+                )
+                content = (getattr(r, "text", "") or "").strip()
+                if content:
+                    source = "gemini"
+            except Exception as exc:
+                logger.error(f"creative_writing Gemini failed: {exc}")
 
         if not content and groq_client:
+            print("[AI] Gemini failed, trying Groq...")
             try:
                 r = groq_client.chat.completions.create(
                     model=GROQ_MODEL,
@@ -602,6 +845,12 @@ def create_app() -> Flask:
                 source  = "groq"
             except Exception as exc:
                 logger.error(f"creative_writing Groq fallback: {exc}")
+
+        if not content and NVIDIA_AVAILABLE and nv:
+            print("[AI] Groq failed, trying NVIDIA...")
+            content = nv.handle_creative_writing(task)
+            if content:
+                source = "nvidia"
 
         if not content:
             return jsonify({"error": "All AI engines failed"}), 502
@@ -629,7 +878,8 @@ def create_app() -> Flask:
             "total_intents":  total,
             "today_intents":  today_done,
             "success_rate":   success_rate,
-            "ai_model":       GROQ_MODEL,
+            "ai_model":       GEMINI_MODEL,
+            "gemini_ready":   gemini_model is not None,
             "nvidia_ready":   NVIDIA_AVAILABLE,
             "groq_ready":     groq_client is not None,
         }), 200
@@ -691,39 +941,11 @@ def create_app() -> Flask:
         if not user_input:
             return jsonify({"error": "Missing required field: 'input'"}), 400
 
-        if groq_client is None:
-            return jsonify({"error": "Groq API key is not configured"}), 503
-
-        # 1. Parse intent
-        try:
-            completion = groq_client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT.strip()},
-                    {"role": "user",   "content": user_input},
-                ],
-                temperature=0.2,
-                max_tokens=2048,
-                response_format={"type": "json_object"},
-            )
-        except Exception as exc:
-            return jsonify({"error": "Groq API failed", "detail": str(exc)}), 502
-
-        raw = completion.choices[0].message.content or ""
-        cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            cleaned = "\n".join(
-                l for l in cleaned.splitlines() if not l.strip().startswith("```")
-            ).strip()
-
-        try:
-            plan = json.loads(cleaned)
-        except json.JSONDecodeError:
-            return jsonify({"error": "Groq returned malformed JSON", "raw": raw}), 500
-
-        plan.setdefault("intent", "")
-        plan.setdefault("message", "")
-        plan.setdefault("actions", [])
+        # 1. Parse intent using the same AI priority chain
+        plan, ai_engine_used = route_to_ai(user_input)
+        if not plan:
+            return jsonify({"error": "All AI engines unavailable. Please wait 60 seconds and try again."}), 502
+        ai_state["active_model"] = ai_engine_used
 
         # 2. Execute actions
         results = []
@@ -752,7 +974,7 @@ def create_app() -> Flask:
             "results": results,
         }), 200
 
-    # ── 404 / 405 handlers ─────────────────────────────────────────────────
+    # -- 404 / 405 handlers -------------------------------------------------
 
     @app.errorhandler(404)
     def not_found(e):
@@ -771,21 +993,21 @@ def create_app() -> Flask:
     return app
 
 
-# ─── Entry Point ──────────────────────────────────────────────────────────────
+# --- Entry Point --------------------------------------------------------------
 
 if __name__ == "__main__":
     host  = os.getenv("FLASK_HOST", "127.0.0.1")
-    port  = 5000  # Enforce port 5000 as per requirements
+    port  = int(os.getenv("FLASK_PORT", 5000))
     debug = os.getenv("FLASK_DEBUG", "false").lower() == "true"
 
     app = create_app()
 
-    print("\n" + "="*50)
-    print(" 🚀 IntentOS Backend Ready ")
-    print(f"    Running on http://{host}:{port}")
-    print("="*50 + "\n")
+    print("\n" + "=" * 50)
+    print("[SUCCESS] IntentOS Backend Ready")
+    print(f"[INFO] Running on http://{host}:{port}")
+    print("=" * 50 + "\n")
     
-    logger.info(f"Starting IntentOS backend → http://{host}:{port}")
+    logger.info(f"Starting IntentOS backend -> http://{host}:{port}")
     logger.info(f"Model: {GROQ_MODEL} | Debug: {debug}")
 
     app.run(host=host, port=port, debug=debug, use_reloader=False)
