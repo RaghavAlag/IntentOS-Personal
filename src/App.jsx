@@ -4,8 +4,57 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Zap, Send, History, X, CheckCircle2, XCircle, Clock,
   Loader2, Brain, ChevronRight, Trash2, RotateCcw,
-  BookOpen, Code2, Clapperboard, Moon,
+  BookOpen, Code2, Clapperboard, Moon, Activity,
 } from "lucide-react";
+
+/* ── Confetti ── */
+const fireConfetti = () => {
+  try {
+    // Inline minimal confetti using canvas
+    const canvas = document.createElement("canvas");
+    canvas.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;pointer-events:none;z-index:9999";
+    document.body.appendChild(canvas);
+    const ctx = canvas.getContext("2d");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const particles = Array.from({length: 120}, () => ({
+      x: Math.random() * canvas.width, y: -10,
+      vx: (Math.random()-0.5)*6, vy: Math.random()*4+2,
+      color: [`#6366f1`,`#8b5cf6`,`#a78bfa`,`#34d399`,`#fbbf24`][Math.floor(Math.random()*5)],
+      size: Math.random()*6+3, rot: Math.random()*360, spin: (Math.random()-0.5)*8,
+    }));
+    let frame = 0;
+    const draw = () => {
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      particles.forEach(p => {
+        p.x += p.vx; p.y += p.vy; p.vy += 0.08; p.rot += p.spin;
+        ctx.save(); ctx.translate(p.x,p.y); ctx.rotate(p.rot*Math.PI/180);
+        ctx.fillStyle = p.color; ctx.fillRect(-p.size/2,-p.size/2,p.size,p.size);
+        ctx.restore();
+      });
+      if (++frame < 120) requestAnimationFrame(draw);
+      else document.body.removeChild(canvas);
+    };
+    requestAnimationFrame(draw);
+  } catch {}
+};
+
+/* ── Typing effect hook ── */
+const useTypewriter = (text, speed = 18) => {
+  const [displayed, setDisplayed] = useState("");
+  useEffect(() => {
+    setDisplayed("");
+    if (!text) return;
+    let i = 0;
+    const t = setInterval(() => {
+      i++;
+      setDisplayed(text.slice(0, i));
+      if (i >= text.length) clearInterval(t);
+    }, speed);
+    return () => clearInterval(t);
+  }, [text, speed]);
+  return displayed;
+};
 
 const API = "http://localhost:5000";
 
@@ -59,25 +108,41 @@ const useCyclePlaceholder = () => {
 /* ────────────────────────── MAIN APP ────────────────────────── */
 export default function App() {
   const [input, setInput] = useState("");
-  const [status, setStatus] = useState("idle"); // idle | thinking | executing | done | error
+  const [status, setStatus] = useState("idle");
   const [aiMessage, setAiMessage] = useState("");
   const [actions, setActions] = useState([]);
   const [history, setHistory] = useState([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [backendUp, setBackendUp] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
+  const [stats, setStats] = useState(null);
   const inputRef = useRef(null);
   const placeholder = useCyclePlaceholder();
+  const typedMessage = useTypewriter(aiMessage);
 
-  /* Poll backend health */
+  /* Poll backend health + stats */
   useEffect(() => {
     const check = async () => {
-      try { await axios.get(`${API}/api/health`); setBackendUp(true); }
-      catch { setBackendUp(false); }
+      try {
+        await axios.get(`${API}/api/health`);
+        setBackendUp(true);
+        const s = await axios.get(`${API}/api/status`);
+        setStats(s.data);
+      } catch { setBackendUp(false); }
     };
     check();
-    const t = setInterval(check, 10000);
+    const t = setInterval(check, 15000);
     return () => clearInterval(t);
+  }, []);
+
+  /* Keyboard shortcuts */
+  useEffect(() => {
+    const handler = (e) => {
+      if (e.key === "Escape") { setInput(""); }
+      if (e.ctrlKey && e.key === "h") { e.preventDefault(); setSidebarOpen(o => !o); }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
   }, []);
 
   /* Load history */
@@ -120,7 +185,12 @@ export default function App() {
       }
 
       setStatus("done");
+      fireConfetti();
       loadHistory();
+      // Speak result
+      try { await axios.post(`${API}/api/speak`, { text: "All tasks completed successfully!" }); } catch {}
+      // Refresh stats
+      try { const s = await axios.get(`${API}/api/status`); setStats(s.data); } catch {}
     } catch (e) {
       setStatus("error");
       setErrorMsg(e.response?.data?.error || "Backend unreachable. Make sure Flask is running.");
@@ -293,7 +363,7 @@ export default function App() {
                     <div className="w-8 h-8 rounded-xl bg-indigo-600/30 flex items-center justify-center">
                       <Zap size={14} className="text-indigo-400" />
                     </div>
-                    <p className="text-white font-medium text-sm">{aiMessage}</p>
+                    <p className="text-white font-medium text-sm">{typedMessage || aiMessage}<span className="animate-pulse">▌</span></p>
                   </div>
                 </div>
 
@@ -319,6 +389,14 @@ export default function App() {
                         {action.message && (
                           <p className="text-xs text-gray-500 truncate mt-0.5">{action.message}</p>
                         )}
+                        {action.output && typeof action.output === "object" && action.output.cpu_percent !== undefined && (
+                          <div className="mt-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-2 text-xs text-indigo-100">
+                            <p>💻 CPU: {action.output.cpu_percent}% ({action.output.cpu_count} cores)</p>
+                            <p>🧠 RAM: {action.output.ram_percent}% ({action.output.ram_used_gb}/{action.output.ram_total_gb} GB)</p>
+                            <p>💾 Disk: {action.output.disk_percent}% ({action.output.disk_free_gb} GB free)</p>
+                            <p>🔋 Battery: {action.output.battery_percent}%</p>
+                          </div>
+                        )}
                       </div>
                       <span className={`text-xs px-2 py-0.5 rounded-full shrink-0 ${
                         action._status === "completed" ? "bg-emerald-500/15 text-emerald-400" :
@@ -335,7 +413,7 @@ export default function App() {
                 {/* Progress bar */}
                 <div className="px-5 py-4 border-t border-white/5">
                   <div className="flex justify-between text-xs text-gray-500 mb-2">
-                    <span>{actions.filter(a => a._status === "completed").length}/{actions.length} actions</span>
+                    <span>{actions.filter(a => a._status === "completed" || a._status === "failed").length}/{actions.length} actions</span>
                     <span>{progress}%</span>
                   </div>
                   <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden">
@@ -352,18 +430,37 @@ export default function App() {
                       className="flex items-center justify-between mt-4"
                     >
                       <p className="text-sm text-emerald-400 font-semibold flex items-center gap-2">
-                        <CheckCircle2 size={16} /> All done! ✓
+                        <CheckCircle2 size={16} /> All done! 🎉
                       </p>
-                      <button
-                        onClick={() => { setStatus("idle"); setActions([]); setAiMessage(""); }}
-                        className="text-xs text-gray-500 hover:text-white flex items-center gap-1 transition-colors"
-                      >
-                        <RotateCcw size={12} /> New goal
-                      </button>
+                      <div className="flex items-center gap-3">
+                        {stats && <span className="text-xs text-indigo-400">⚡ {(stats.today_intents||0)+1} tasks today</span>}
+                        <button
+                          onClick={() => { setStatus("idle"); setActions([]); setAiMessage(""); }}
+                          className="text-xs text-gray-500 hover:text-white flex items-center gap-1 transition-colors"
+                        >
+                          <RotateCcw size={12} /> New goal
+                        </button>
+                      </div>
                     </motion.div>
                   )}
                 </div>
               </Glass>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* ── STATS BAR ── */}
+        <AnimatePresence>
+          {status === "idle" && stats && (
+            <motion.div
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+              className="flex items-center gap-4 text-xs text-gray-600"
+            >
+              <span className="flex items-center gap-1"><Activity size={11} className="text-indigo-500" /> {stats.today_intents || 0} tasks today</span>
+              <span>·</span>
+              <span>✅ {stats.success_rate} success</span>
+              <span>·</span>
+              <span>⏱ up {stats.uptime}</span>
             </motion.div>
           )}
         </AnimatePresence>
@@ -378,8 +475,13 @@ export default function App() {
               <div className="rounded-2xl border border-red-500/30 bg-red-500/10 px-5 py-4 flex items-start gap-3">
                 <XCircle size={18} className="text-red-400 shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <p className="text-red-300 font-medium text-sm">Something went wrong</p>
+                  <p className="text-red-300 font-medium text-sm">
+                    {backendUp === false ? "🔴 AI Offline — Start the backend server" : "Something went wrong"}
+                  </p>
                   <p className="text-red-400/70 text-xs mt-1">{errorMsg}</p>
+                  {backendUp === false && (
+                    <p className="text-gray-500 text-xs mt-2 font-mono">cd backend &amp;&amp; python app.py</p>
+                  )}
                 </div>
                 <button onClick={() => setStatus("idle")} className="text-red-400 hover:text-red-300">
                   <X size={16} />
@@ -388,6 +490,7 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
       </div>
 
       {/* ── HISTORY SIDEBAR ── */}

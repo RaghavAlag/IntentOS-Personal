@@ -8,6 +8,8 @@ import os
 import json
 import time
 import logging
+import threading
+import subprocess
 import traceback
 from copy import deepcopy
 from datetime import datetime
@@ -35,6 +37,15 @@ except ImportError as _me:
     mem = None
     MEMORY_AVAILABLE = False
     logging.getLogger("intentos").warning(f"memory_manager not available: {_me}")
+
+# NVIDIA NIM engine — complex intents & document generation
+try:
+    import nvidia_engine as nv
+    NVIDIA_AVAILABLE = nv.is_available()
+except ImportError as _nve:
+    nv = None
+    NVIDIA_AVAILABLE = False
+    logging.getLogger("intentos").warning(f"nvidia_engine not available: {_nve}")
 
 # ─── Environment ──────────────────────────────────────────────────────────────
 # Walk up from backend/ to find .env in project root
@@ -89,6 +100,7 @@ KNOWN ACTION TYPES (use these when they fit):
 - create_document: create Word document with content
 - create_pdf: create PDF with content
 - create_spreadsheet: create Excel file with data
+- create_presentation: create PowerPoint presentation
 - set_wallpaper: change wallpaper
 - create_reminder: set a reminder
 - split_screen: snap two apps side by side
@@ -97,6 +109,7 @@ KNOWN ACTION TYPES (use these when they fit):
 - lock_screen: lock Windows
 - shutdown_timer: schedule shutdown
 - volume_fade: gradually lower volume
+- convert_image: convert image format
 
 DYNAMIC FALLBACK (MOST IMPORTANT RULE):
 If the user asks for ANYTHING not covered above, you MUST:
@@ -134,6 +147,12 @@ RULES:
 - Never refuse something that is technically possible on Windows
 - Always try raw_command or python_script before giving up
 - For ANY blocking or unblocking request, ALWAYS use the built-in action types "block_sites" or "unblock_sites" with a "sites" array. NEVER use raw_command for anything related to hosts file, website blocking, or website unblocking. Extract the site names intelligently from user input.
+- When user says "open [folder]", use "open_folder" with the exact folder name.
+- When user says "find [file]", use "find_file".
+- When user says "show system info" or "show performance", use "get_system_info".
+- When user says "create presentation", use "create_presentation".
+- When user says "convert image", use "convert_image".
+- NEVER use "raw_command" when a dedicated action type exists.
 - Be creative in finding solutions
 - Never return empty actions array unless truly impossible
 - Keep friendly message encouraging and helpful
@@ -202,10 +221,12 @@ def create_app() -> Flask:
     def health():
         """Returns service status. Used by Electron to poll on startup."""
         return jsonify({
-            "status": "running",
-            "version": "1.0",
-            "model": GROQ_MODEL,
-            "groq_ready": groq_client is not None,
+            "status":       "running",
+            "version":      "1.0",
+            "groq_model":   GROQ_MODEL,
+            "nvidia_model": "nvidia/llama-3.1-nemotron-ultra-253b-v1",
+            "groq_ready":   groq_client is not None,
+            "nvidia_ready": NVIDIA_AVAILABLE,
         })
 
     # ── Intent ─────────────────────────────────────────────────────────────
@@ -246,53 +267,61 @@ def create_app() -> Flask:
                 "error": "Input too long. Maximum 2000 characters."
             }), 400
 
-        # ── Check Groq availability ───────────────────────────────────────
-        if groq_client is None:
-            return jsonify({
-                "error": "Groq API key is not configured.",
-                "hint": "Set GROQ_API_KEY in your .env file and restart the backend."
-            }), 503
-
-        # ── Call Groq ─────────────────────────────────────────────────────
+        # ─── AI Routing: NVIDIA for complex / Groq for simple ────────────────
         logger.info(f"Processing intent: {user_input!r}")
         start_perf = time.perf_counter()
 
-        try:
-            completion = groq_client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT.strip()},
-                    {"role": "user",   "content": user_input},
-                ],
-                temperature=0.2,        # Low temp for deterministic JSON output
-                max_tokens=2048,
-                top_p=1,
-                stream=False,
-                response_format={"type": "json_object"},  # Force JSON mode
-            )
-        except Exception as exc:
-            logger.error(f"Groq API call failed: {exc}")
-            logger.debug(traceback.format_exc())
-            return jsonify({
-                "error": "Failed to reach Groq API.",
-                "detail": str(exc)
-            }), 502
+        plan = None
+        ai_engine_used = "none"
 
-        # ── Parse Groq response ───────────────────────────────────────────
-        raw_content = completion.choices[0].message.content or ""
-        logger.debug(f"Groq raw response: {raw_content}")
-        try:
-            plan = parse_plan_response(raw_content)
-        except Exception as exc:
-            logger.error(f"Failed to parse Groq JSON: {exc}\nRaw: {raw_content}")
-            return jsonify({
-                "error": "Groq returned malformed JSON.",
-                "raw_response": raw_content,
-                "detail": str(exc)
-            }), 500
+        # Step 1: Try NVIDIA for complex or creative requests
+        if NVIDIA_AVAILABLE and nv and nv.is_complex_intent(user_input):
+            logger.info("Routing to NVIDIA NIM (complex intent detected)")
+            try:
+                plan = nv.analyze_complex_intent(user_input)
+                if plan:
+                    ai_engine_used = "nvidia"
+                    logger.info(f"NVIDIA plan: '{plan.get('intent')}' → {len(plan.get('actions', []))} actions")
+                else:
+                    logger.warning("NVIDIA returned None — falling back to Groq")
+            except Exception as nv_exc:
+                logger.error(f"NVIDIA call error: {nv_exc} — falling back to Groq")
+                plan = None
+
+        # Step 2: Groq fallback (or primary for simple intents)
+        if plan is None:
+            if groq_client is None:
+                return jsonify({
+                    "error": "No AI engine available. Check GROQ_API_KEY in .env.",
+                }), 503
+
+            logger.info("Routing to Groq (simple intent or NVIDIA fallback)")
+            try:
+                completion = groq_client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=[
+                        {"role": "system", "content": SYSTEM_PROMPT.strip()},
+                        {"role": "user",   "content": user_input},
+                    ],
+                    temperature=0.2,
+                    max_tokens=2048,
+                    top_p=1,
+                    stream=False,
+                    response_format={"type": "json_object"},
+                )
+                raw_content = completion.choices[0].message.content or ""
+                plan = parse_plan_response(raw_content)
+                ai_engine_used = "groq"
+            except Exception as exc:
+                logger.error(f"Groq API call failed: {exc}")
+                logger.debug(traceback.format_exc())
+                return jsonify({
+                    "error": "All AI engines failed. Please try again.",
+                    "detail": str(exc),
+                }), 502
 
         logger.info(
-            f"Intent parsed: '{plan['intent']}' → {len(plan['actions'])} action(s)"
+            f"[{ai_engine_used.upper()}] Intent: '{plan['intent']}' → {len(plan['actions'])} action(s)"
         )
         action_results = []
         overall_success = True
@@ -357,6 +386,7 @@ def create_app() -> Flask:
             "actions": action_results,
             "overall_success": overall_success,
             "execution_time": execution_time,
+            "ai_engine": ai_engine_used,
         }
 
         if MEMORY_AVAILABLE and mem is not None:
@@ -456,31 +486,189 @@ def create_app() -> Flask:
 
     @app.get("/api/suggestions")
     def get_suggestions():
-        defaults = ["Study Mode", "Code Session", "Movie Night", "Wind Down"]
-        if not MEMORY_AVAILABLE or mem is None:
-            return jsonify({"suggestions": defaults}), 200
+        """Return 4 personalised suggestions — NVIDIA-powered when history exists."""
+        _defaults = [
+            "Study Mode: lower volume, block social media, open documents",
+            "Code Session: open VS Code, set volume to 50%",
+            "Movie Night: open VLC, set volume to 80%",
+            "Wind Down: lower volume, enable night mode",
+        ]
         try:
-            history = mem.get_history(limit=20)
-            suggestions = [str(h.get("intent", "")).strip() for h in history if h.get("intent")]
-            suggestions = suggestions[:4]
-            while len(suggestions) < 4:
-                suggestions.append(defaults[len(suggestions)])
-            return jsonify({"suggestions": suggestions}), 200
+            history = mem.get_history(limit=10) if (MEMORY_AVAILABLE and mem) else []
+
+            # Use NVIDIA for smart suggestions when history and API available
+            if NVIDIA_AVAILABLE and nv and history:
+                smart = nv.generate_smart_suggestions(history)
+                if smart and len(smart) >= 1:
+                    return jsonify({"suggestions": smart, "source": "nvidia"}), 200
+
+            # Fallback: extract recent intents as suggestions
+            if history:
+                suggestions = [str(h.get("intent", "")).strip() for h in history if h.get("intent")]
+                suggestions = suggestions[:4]
+                while len(suggestions) < 4:
+                    suggestions.append(_defaults[len(suggestions)])
+                return jsonify({"suggestions": suggestions, "source": "history"}), 200
+
+            return jsonify({"suggestions": _defaults, "source": "defaults"}), 200
         except Exception as exc:
             logger.error(f"get_suggestions: {exc}")
-            return jsonify({"suggestions": defaults}), 200
+            return jsonify({"suggestions": _defaults, "source": "defaults"}), 200
+
+    @app.post("/api/generate-document")
+    def generate_document():
+        """
+        Generate a full professional document using NVIDIA Nemotron.
+
+        Request Body:
+            { "doc_type": "report", "topic": "Q3 Sales", "details": "..." }
+
+        Response:
+            { "content": "...", "doc_type": "report", "topic": "Q3 Sales" }
+        """
+        if not request.is_json:
+            return jsonify({"error": "Content-Type must be application/json"}), 415
+        body      = request.get_json(silent=True) or {}
+        doc_type  = body.get("doc_type", "report")
+        topic     = body.get("topic", "").strip()
+        details   = body.get("details", "")
+
+        if not topic:
+            return jsonify({"error": "'topic' is required"}), 400
+
+        content = None
+        source  = "none"
+
+        if NVIDIA_AVAILABLE and nv:
+            content = nv.generate_smart_document(doc_type, topic, details)
+            if content:
+                source = "nvidia"
+
+        if not content:
+            # Groq fallback
+            if groq_client:
+                try:
+                    prompt = f"Write a professional {doc_type} about: {topic}. Details: {details or 'none'}"
+                    r = groq_client.chat.completions.create(
+                        model=GROQ_MODEL,
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=0.5, max_tokens=3000,
+                    )
+                    content = r.choices[0].message.content or ""
+                    source  = "groq"
+                except Exception as exc:
+                    logger.error(f"generate_document Groq fallback failed: {exc}")
+
+        if not content:
+            return jsonify({"error": "All AI engines failed to generate document"}), 502
+
+        return jsonify({"content": content, "doc_type": doc_type, "topic": topic, "source": source}), 200
+
+    @app.post("/api/creative-writing")
+    def creative_writing():
+        """
+        Handle creative writing tasks using NVIDIA Nemotron.
+
+        Request Body:
+            { "task": "Write an email to my manager about taking Friday off" }
+
+        Response:
+            { "content": "...", "source": "nvidia" }
+        """
+        if not request.is_json:
+            return jsonify({"error": "Content-Type must be application/json"}), 415
+        body = request.get_json(silent=True) or {}
+        task = body.get("task", "").strip()
+
+        if not task:
+            return jsonify({"error": "'task' is required"}), 400
+
+        content = None
+        source  = "none"
+
+        if NVIDIA_AVAILABLE and nv:
+            content = nv.handle_creative_writing(task)
+            if content:
+                source = "nvidia"
+
+        if not content and groq_client:
+            try:
+                r = groq_client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=[{"role": "user", "content": task}],
+                    temperature=0.6, max_tokens=3000,
+                )
+                content = r.choices[0].message.content or ""
+                source  = "groq"
+            except Exception as exc:
+                logger.error(f"creative_writing Groq fallback: {exc}")
+
+        if not content:
+            return jsonify({"error": "All AI engines failed"}), 502
+
+        return jsonify({"content": content, "source": source}), 200
 
     @app.get("/api/status")
     def api_status():
-        uptime_seconds = max(0.0, time.time() - app_start)
-        total = status_metrics["total_intents_processed"]
+        """Rich status endpoint for the frontend stats bar."""
+        uptime_s = max(0.0, time.time() - app_start)
+        hrs, rem  = divmod(int(uptime_s), 3600)
+        mins, _   = divmod(rem, 60)
+        uptime_str = f"{hrs}h {mins}m" if hrs else f"{mins}m"
+
+        total   = status_metrics["total_intents_processed"]
         success = status_metrics["successful_intents"]
-        success_rate = (success / total * 100.0) if total else 0.0
+        success_rate = f"{(success / total * 100.0):.0f}%" if total else "100%"
+
+        today_key  = datetime.utcnow().strftime("%Y-%m-%d")
+        today_done = status_metrics.get(f"today_{today_key}", 0)
+
         return jsonify({
-            "uptime": f"{uptime_seconds:.1f}s",
-            "total_intents_processed": total,
-            "success_rate": f"{success_rate:.1f}%",
+            "status":         "running",
+            "uptime":         uptime_str,
+            "total_intents":  total,
+            "today_intents":  today_done,
+            "success_rate":   success_rate,
+            "ai_model":       GROQ_MODEL,
+            "nvidia_ready":   NVIDIA_AVAILABLE,
+            "groq_ready":     groq_client is not None,
         }), 200
+
+    @app.post("/api/speak")
+    def speak_text():
+        """
+        Windows TTS — IntentOS speaks back to the user.
+        Request Body: { "text": "Task completed successfully" }
+        """
+        if not request.is_json:
+            return jsonify({"error": "Content-Type must be application/json"}), 415
+        body = request.get_json(silent=True) or {}
+        text = body.get("text", "").strip()
+        if not text:
+            return jsonify({"error": "'text' is required"}), 400
+
+        def _speak(t):
+            try:
+                import pyttsx3
+                engine = pyttsx3.init()
+                engine.setProperty("rate", 175)
+                engine.setProperty("volume", 0.9)
+                engine.say(t)
+                engine.runAndWait()
+                engine.stop()
+            except ImportError:
+                # Fallback: PowerShell SAPI
+                try:
+                    ps = f'Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak("{t}")'
+                    subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                                   capture_output=True, timeout=15)
+                except Exception:
+                    pass
+            except Exception as e:
+                logger.warning(f"TTS error: {e}")
+
+        threading.Thread(target=_speak, args=(text,), daemon=True).start()
+        return jsonify({"success": True, "text": text}), 200
 
     @app.post("/api/intent-and-execute")
     def intent_and_execute():
@@ -587,11 +775,16 @@ def create_app() -> Flask:
 
 if __name__ == "__main__":
     host  = os.getenv("FLASK_HOST", "127.0.0.1")
-    port  = int(os.getenv("FLASK_PORT", 5000))
+    port  = 5000  # Enforce port 5000 as per requirements
     debug = os.getenv("FLASK_DEBUG", "false").lower() == "true"
 
     app = create_app()
 
+    print("\n" + "="*50)
+    print(" 🚀 IntentOS Backend Ready ")
+    print(f"    Running on http://{host}:{port}")
+    print("="*50 + "\n")
+    
     logger.info(f"Starting IntentOS backend → http://{host}:{port}")
     logger.info(f"Model: {GROQ_MODEL} | Debug: {debug}")
 

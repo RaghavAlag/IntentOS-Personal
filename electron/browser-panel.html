@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IntentOS Browser</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0b10;
+      --panel: #12121a;
+      --border: #262634;
+      --accent: #8b5cf6;
+      --text: #eef0ff;
+      --text-dim: #a6abc6;
+    }
+
+    * {
+      box-sizing: border-box;
+      font-family: Inter, Segoe UI, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      background: linear-gradient(180deg, #0b0b10 0%, #0d0e14 100%);
+      color: var(--text);
+      overflow: hidden;
+    }
+
+    .toolbar {
+      height: 68px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(15, 15, 22, 0.95);
+      backdrop-filter: blur(8px);
+      -webkit-app-region: drag;
+    }
+
+    .controls,
+    .address-wrap,
+    .status {
+      -webkit-app-region: no-drag;
+    }
+
+    .controls {
+      display: flex;
+      gap: 8px;
+    }
+
+    button {
+      height: 40px;
+      min-width: 40px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      cursor: pointer;
+      padding: 0 12px;
+      transition: border-color 120ms ease, transform 120ms ease, background 120ms ease;
+    }
+
+    button:hover {
+      border-color: #3b3b52;
+      background: #1a1a26;
+      transform: translateY(-1px);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+      transform: none;
+    }
+
+    .address-wrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 300px;
+    }
+
+    .address {
+      width: 100%;
+      height: 40px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      outline: none;
+      background: #10101a;
+      color: var(--text);
+      padding: 0 14px;
+      font-size: 13px;
+    }
+
+    .address:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.2);
+    }
+
+    .status {
+      min-width: 78px;
+      text-align: right;
+      color: var(--text-dim);
+      font-size: 12px;
+      letter-spacing: 0.2px;
+    }
+  </style>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="controls">
+      <button id="back" aria-label="Back">&lt;</button>
+      <button id="forward" aria-label="Forward">&gt;</button>
+      <button id="refresh" aria-label="Refresh">Refresh</button>
+    </div>
+    <form id="address-form" class="address-wrap">
+      <input id="address" class="address" type="text" autocomplete="off" spellcheck="false" />
+    </form>
+    <div id="status" class="status">Ready</div>
+    <button id="close" aria-label="Close browser panel">Close</button>
+  </header>
+
+  <script>
+    const backBtn = document.getElementById('back');
+    const forwardBtn = document.getElementById('forward');
+    const refreshBtn = document.getElementById('refresh');
+    const closeBtn = document.getElementById('close');
+    const statusEl = document.getElementById('status');
+    const addressInput = document.getElementById('address');
+    const addressForm = document.getElementById('address-form');
+
+    let editingAddress = false;
+
+    backBtn.addEventListener('click', () => window.browserPanel.back());
+    forwardBtn.addEventListener('click', () => window.browserPanel.forward());
+    refreshBtn.addEventListener('click', () => window.browserPanel.refresh());
+    closeBtn.addEventListener('click', () => window.browserPanel.close());
+
+    addressInput.addEventListener('focus', () => {
+      editingAddress = true;
+      addressInput.select();
+    });
+    addressInput.addEventListener('blur', () => {
+      editingAddress = false;
+    });
+
+    addressForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      window.browserPanel.navigate(addressInput.value);
+    });
+
+    window.browserPanel.onStateUpdate((state) => {
+      backBtn.disabled = !state.canGoBack;
+      forwardBtn.disabled = !state.canGoForward;
+      statusEl.textContent = state.isLoading ? 'Loading' : 'Ready';
+      if (!editingAddress) addressInput.value = state.url || '';
+      document.title = state.title ? `${state.title} - IntentOS Browser` : 'IntentOS Browser';
+    });
+  </script>
+</body>
+</html>

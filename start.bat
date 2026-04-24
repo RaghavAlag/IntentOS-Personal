@@ -1,17 +1,11 @@
 @echo off
-setlocal
 cd /d "%~dp0"
-
-echo Starting IntentOS backend...
-start "IntentOS Backend" cmd /k python backend\app.py
-
-echo Starting IntentOS React frontend...
-start "IntentOS Frontend" cmd /k npm start
-
-echo Waiting for services to warm up...
-timeout /t 5 /nobreak >nul
-
-echo Starting IntentOS Electron shell...
-start "IntentOS Desktop" cmd /k npx electron .
-
-endlocal
+echo Installing dependencies...
+call npm install
+echo Building React app...
+call npm run build
+echo Starting IntentOS...
+start "Backend" cmd /k "python backend\app.py"
+timeout /t 4 /nobreak
+start "" node_modules\.bin\electron.cmd .
+exit

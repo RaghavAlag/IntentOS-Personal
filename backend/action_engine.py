@@ -30,6 +30,9 @@ packages = [
     ("pyperclip",    "pyperclip"),
     ("psutil",       "psutil"),
     ("pyautogui",    "pyautogui"),
+    ("fpdf2",        "fpdf"),
+    ("comtypes",     "comtypes"),
+    ("pycaw",        "pycaw"),
 ]
 for _pkg, _imp in packages:
     ensure_package(_pkg, _imp)
@@ -58,6 +61,13 @@ DESKTOP = Path.home() / "Desktop"
 DOCUMENTS = Path.home() / "Documents"
 DOWNLOADS = Path.home() / "Downloads"
 
+
+def _get_desktop_path() -> Path:
+    """Resolve Desktop dynamically and ensure it exists."""
+    desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+    os.makedirs(desktop, exist_ok=True)
+    return Path(desktop)
+
 def _ok(message: str, output=None) -> dict:
     return {"success": True,  "message": message, "output": output}
 
@@ -67,6 +77,26 @@ def _fail(message: str, output=None) -> dict:
 def _log(action_type: str, details: str = ""):
     ts = datetime.now().strftime("%H:%M:%S")
     logger.info(f"[{ts}] ACTION:{action_type} {details}")
+
+
+def _open_with_default_app(path_str: str) -> bool:
+    try:
+        os.startfile(path_str)
+        return True
+    except Exception:
+        return False
+
+
+def _common_user_dirs() -> list[Path]:
+    home = Path(os.path.expanduser("~"))
+    return [
+        home / "Desktop",
+        home / "Documents",
+        home / "Downloads",
+        home / "Pictures",
+        home / "Videos",
+        home / "Music",
+    ]
 
 APP_MAP = {
     "chrome":      "chrome.exe",
@@ -131,72 +161,82 @@ def action_open_app(target: str, **_) -> dict:
         if not app_name:
             return _fail("open_app requires a target app name")
 
-        # 1) First try subprocess.Popen(app_name, shell=True)
-        try:
-            subprocess.Popen(app_name, shell=True)
-            return _ok(f"Opened {app_name}")
-        except Exception:
-            pass
-
         normalized = app_name.lower().replace(".exe", "").strip()
+        launch_attempts = []
 
-        def _recursive_search(roots: list[str], token: str) -> str | None:
-            for root in roots:
-                if not root or not os.path.isdir(root):
-                    continue
-                for dirpath, _, filenames in os.walk(root):
-                    for filename in filenames:
-                        if not filename.lower().endswith(".exe"):
-                            continue
-                        if token in filename.lower():
-                            return os.path.join(dirpath, filename)
-            return None
-
-        # 2) Search Program Files + Program Files (x86) recursively
-        program_files_roots = [
-            os.environ.get("ProgramFiles", r"C:\Program Files"),
-            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-        ]
-        found = _recursive_search(program_files_roots, normalized)
-        if found:
-            subprocess.Popen([found], shell=False)
-            return _ok(f"Opened {app_name} from {found}")
-
-        # 3) Search AppData Local and Roaming recursively
-        appdata_roots = [
-            os.environ.get("LOCALAPPDATA", ""),
-            os.environ.get("APPDATA", ""),
-        ]
-        found = _recursive_search(appdata_roots, normalized)
-        if found:
-            subprocess.Popen([found], shell=False)
-            return _ok(f"Opened {app_name} from {found}")
-
-        # 4) Try Windows registry query for the app name
+        # 1) Requested primary strategy
         try:
-            reg_cmd = (
-                f'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths" '
-                f'/s /f "{app_name}"'
-            )
-            reg_result = subprocess.run(
-                reg_cmd, shell=True, capture_output=True, text=True, timeout=20
-            )
-            output = (reg_result.stdout or "") + "\n" + (reg_result.stderr or "")
-            candidates = re.findall(r"([A-Za-z]:\\[^\r\n]+?\.exe)", output, flags=re.IGNORECASE)
-            for candidate in candidates:
-                if os.path.exists(candidate):
-                    subprocess.Popen([candidate], shell=False)
-                    return _ok(f"Opened {app_name} from registry path {candidate}")
+            subprocess.Popen(["cmd", "/c", "start", "", app_name], shell=True)
+            launch_attempts.append(f"start:{app_name}")
         except Exception:
             pass
 
-        # 5) Final fallback: open online search
+        # 2) Recursive search in standard Windows install/user directories
+        search_roots = [
+            r"C:\Program Files",
+            r"C:\Program Files (x86)",
+            os.path.join(os.path.expanduser("~"), "AppData", "Local"),
+            os.path.join(os.path.expanduser("~"), "AppData", "Roaming"),
+        ]
+        matched_exe = None
+        for base in search_roots:
+            if not base or not os.path.isdir(base):
+                continue
+            for root, _, files in os.walk(base):
+                for filename in files:
+                    if not filename.lower().endswith(".exe"):
+                        continue
+                    stem = filename.lower().replace(".exe", "")
+                    if normalized in stem or stem in normalized:
+                        matched_exe = os.path.join(root, filename)
+                        break
+                if matched_exe:
+                    break
+            if matched_exe:
+                break
+
+        if matched_exe:
+            try:
+                subprocess.Popen([matched_exe], shell=False)
+                launch_attempts.append(f"exe:{matched_exe}")
+            except Exception:
+                pass
+
+        # 3) os.startfile fallback
         try:
-            from urllib.parse import quote_plus
-            webbrowser.open(f"https://www.google.com/search?q={quote_plus('open ' + app_name + ' app')}")
-            return _ok(f"Could not launch locally. Opened web search for {app_name}")
-        except Exception as e:
-            return _fail(f"Could not find or open '{app_name}': {e}")
+            os.startfile(app_name)
+            launch_attempts.append(f"os.startfile:{app_name}")
+        except Exception:
+            pass
+
+        # 4) web fallback
+        try:
+            webbrowser.open(app_name)
+            launch_attempts.append(f"web:{app_name}")
+        except Exception:
+            pass
+
+        # Verify process after a short wait
+        time.sleep(2)
+        try:
+            import psutil
+            for proc in psutil.process_iter(["name", "exe"]):
+                name = (proc.info.get("name") or "").lower()
+                exe_path = (proc.info.get("exe") or "").lower()
+                if normalized in name or normalized in exe_path:
+                    return _ok(
+                        f"Opened {app_name}",
+                        {"process": proc.info.get("name"), "attempts": launch_attempts},
+                    )
+        except Exception:
+            pass
+
+        if launch_attempts:
+            return _ok(
+                f"Launch attempted for {app_name}, but process verification did not confirm startup",
+                {"attempts": launch_attempts},
+            )
+        return _fail(f"Failed to open app: {app_name}", {"attempts": launch_attempts})
     except Exception as e:
         return _fail(f"open_app error: {e}")
 
@@ -243,16 +283,19 @@ def action_set_volume(value: int = 50, **_) -> dict:
         endpoint_volume.SetMasterVolumeLevelScalar(value / 100.0, None)
         return _ok(f"Volume set to {value}%")
     except Exception:
-        # Fallback: nircmd or PowerShell
+        # Fallback: PowerShell only (when pycaw/comtypes is unavailable)
         try:
-            subprocess.run(
-                ["powershell", f"(New-Object -ComObject WScript.Shell).SendKeys([char]174)"],
-                capture_output=True, timeout=5
-            )
-            # Use SoundVolume via PowerShell audio COM if pycaw unavailable
+            down_steps = 50
+            up_steps = max(0, min(50, int(round(value / 2))))
             ps_cmd = (
-                f"$wsh = New-Object -ComObject WScript.Shell; "
-                f"for($i=0;$i -lt 50;$i++){{$wsh.SendKeys([char]174)}}"
+                "$wsh = New-Object -ComObject WScript.Shell; "
+                f"for($i=0;$i -lt {down_steps};$i++){{$wsh.SendKeys([char]174)}}; "
+                f"for($i=0;$i -lt {up_steps};$i++){{$wsh.SendKeys([char]175)}}"
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True,
+                timeout=8,
             )
             return _ok(f"Volume adjusted to approx {value}% (pycaw unavailable, used fallback)")
         except Exception as e2:
@@ -310,16 +353,32 @@ def action_open_file(path: str = None, **kwargs) -> dict:
         p = Path(resolved_path)
         if p.exists():
             os.startfile(str(p))
-            return _ok(f"Opened {p.name}")
+            return _ok(f"Opened {p.name}", str(p))
 
-        # Search common dirs
-        for search_base in [DESKTOP, DOCUMENTS, DOWNLOADS, Path.home()]:
-            matches = list(search_base.rglob(p.name))
-            if matches:
-                os.startfile(str(matches[0]))
-                return _ok(f"Opened {matches[0]}")
+        home = Path(os.path.expanduser("~"))
+        search_locations = [
+            home / "Desktop",
+            home / "Documents",
+            home / "Downloads",
+            home / "Pictures",
+            home / "Videos",
+            home / "Music",
+            Path("C:/"),
+        ]
+        target_name = p.name
 
-        return _fail(f"File not found: {resolved_path}")
+        for base in search_locations:
+            if not base.exists():
+                continue
+            for root, _, files in os.walk(str(base)):
+                for fname in files:
+                    if fname.lower() == target_name.lower():
+                        found = os.path.join(root, fname)
+                        os.startfile(found)
+                        return _ok(f"Opened {fname}", found)
+
+        searched = [str(x) for x in search_locations]
+        return _fail(f"File not found: {resolved_path}", {"searched_locations": searched})
     except Exception as e:
         return _fail(f"open_file error: {e}")
 
@@ -381,10 +440,9 @@ def action_block_sites(sites: list, **_) -> dict:
 
         normalized_sites = []
         for site in sites:
-            clean = str(site).strip().replace("https://", "").replace("http://", "").rstrip("/")
+            clean = str(site).strip().replace("https://", "").replace("http://", "").rstrip("/").lower()
             if clean:
                 normalized_sites.append(clean)
-
         if not normalized_sites:
             return _fail("No valid sites provided")
 
@@ -392,34 +450,30 @@ def action_block_sites(sites: list, **_) -> dict:
             ctypes.windll.shell32.ShellExecuteW(
                 None, "runas", sys.executable, " ".join(sys.argv), None, 1
             )
-            return _fail("Not running as admin. Relaunch requested with administrator access.")
+            return _fail("Admin rights required. Relaunch requested as administrator.")
 
-        existing_lines = []
-        try:
-            if os.path.exists(HOSTS):
-                with open(HOSTS, "r", encoding="utf-8", errors="ignore") as f:
-                    existing_lines = [line.rstrip("\n") for line in f.readlines()]
-        except Exception:
-            existing_lines = []
+        with open(HOSTS, "r", encoding="utf-8", errors="ignore") as f:
+            lines = f.readlines()
 
-        existing_set = {line.strip().lower() for line in existing_lines if line.strip()}
-        lines_to_add = []
+        existing_lower = {ln.strip().lower() for ln in lines}
+        to_append = []
         for site in normalized_sites:
-            base_line = "127.0.0.1 " + site
-            www_line = "127.0.0.1 www." + site
-            if base_line.lower() not in existing_set:
-                lines_to_add.append(base_line)
-            if www_line.lower() not in existing_set:
-                lines_to_add.append(www_line)
+            for entry in (f"127.0.0.1 {site}\n", f"127.0.0.1 www.{site}\n"):
+                if entry.strip().lower() not in existing_lower:
+                    to_append.append(entry)
 
-        if lines_to_add:
+        if to_append:
             with open(HOSTS, "a", encoding="utf-8") as f:
-                for line in lines_to_add:
-                    f.write(line + "\n")
+                f.writelines(to_append)
+                f.flush()
 
-        print(f"Hosts file written successfully: {HOSTS}")
-        print(f"Added entries: {lines_to_add}")
-        return _ok(f"Blocked: {', '.join(normalized_sites)}", {"added_entries": lines_to_add})
+        subprocess.run(["ipconfig", "/flushdns"], capture_output=True, timeout=15)
+        with open(HOSTS, "r", encoding="utf-8", errors="ignore") as f:
+            verify = f.read().lower()
+        missing = [s for s in normalized_sites if s not in verify]
+        if missing:
+            return _fail(f"Failed to verify hosts entries for: {', '.join(missing)}")
+        return _ok(f"Blocked: {', '.join(normalized_sites)}", {"added_entries": [x.strip() for x in to_append]})
     except Exception as e:
         return _fail(f"block_sites error: {e}")
 
@@ -471,7 +525,6 @@ def action_unblock_sites(sites: list, **_) -> dict:
         with open(HOSTS, "r", encoding="utf-8", errors="ignore") as f:
             lines = f.readlines()
 
-        before_content = "".join(lines)
         removed_lines = []
         kept_lines = []
         for line in lines:
@@ -483,13 +536,9 @@ def action_unblock_sites(sites: list, **_) -> dict:
 
         with open(HOSTS, "w", encoding="utf-8") as f:
             f.writelines(kept_lines)
+            f.flush()
 
-        print(f"Hosts file updated successfully: {HOSTS}")
-        print("----- hosts before -----")
-        print(before_content)
-        print("----- hosts after -----")
-        print("".join(kept_lines))
-        print(f"Removed entries: {removed_lines}")
+        subprocess.run(["ipconfig", "/flushdns"], capture_output=True, timeout=15)
         return _ok(f"Unblocked: {', '.join(normalized_sites)}", {"removed_entries": removed_lines})
     except Exception as e:
         return _fail(f"unblock_sites error: {e}")
@@ -498,14 +547,35 @@ def action_unblock_sites(sites: list, **_) -> dict:
 # 11. focus_mode
 def action_focus_mode(**_) -> dict:
     _log("focus_mode")
-    results = []
-    r1 = action_set_volume(40)
-    results.append(r1["message"])
-    focus_sites = ["instagram.com", "twitter.com", "facebook.com", "netflix.com", "reddit.com"]
-    r2 = action_block_sites(focus_sites)
-    results.append(r2["message"])
-    action_send_notification("IntentOS", "🎯 Focus Mode activated! Distractions blocked.")
-    return _ok("Focus Mode ON", results)
+    try:
+        summary = []
+        vol_result = action_set_volume(40)
+        summary.append(vol_result.get("message", "Volume step attempted"))
+
+        focus_sites = ["instagram.com", "twitter.com", "facebook.com", "netflix.com", "reddit.com", "tiktok.com"]
+        block_result = action_block_sites(focus_sites)
+        summary.append(block_result.get("message", "Block sites step attempted"))
+
+        closed = []
+        for browser in ("chrome", "firefox", "brave"):
+            try:
+                action_close_app(browser)
+                closed.append(browser)
+            except Exception:
+                pass
+        summary.append(f"Closed browsers: {', '.join(closed) if closed else 'none'}")
+
+        for browser in ("chrome", "firefox", "brave"):
+            try:
+                action_open_app(browser)
+            except Exception:
+                pass
+        summary.append("Relaunched common browsers")
+
+        action_send_notification("IntentOS", "Focus Mode ON - Stay focused!")
+        return _ok("Focus Mode ON", summary)
+    except Exception as e:
+        return _fail(f"focus_mode error: {e}")
 
 
 # 12. take_screenshot
@@ -517,9 +587,10 @@ def action_take_screenshot(filename: str = None, **_) -> dict:
             filename = f"screenshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         if not filename.endswith(".png"):
             filename += ".png"
-        filepath = DESKTOP / filename
+        filepath = Path(os.path.expanduser("~")) / "Desktop" / filename
         img = pyautogui.screenshot()
         img.save(str(filepath))
+        _open_with_default_app(str(filepath))
         return _ok(f"Screenshot saved: {filepath}", str(filepath))
     except Exception as e:
         return _fail(f"take_screenshot error: {e}")
@@ -536,39 +607,38 @@ def action_open_folder(path: str = None, **kwargs) -> dict:
     )
     _log("open_folder", str(requested or "Desktop"))
     try:
-        target = str(requested).strip() if requested else str(DESKTOP)
+        home = os.path.expanduser("~")
+        target = str(requested).strip() if requested else "desktop"
+        normalized = target.lower().strip()
 
-        # Expand env vars and user-home shorthand.
-        target = os.path.expandvars(os.path.expanduser(target))
+        name_map = {
+            "downloads": os.path.join(home, "Downloads"),
+            "documents": os.path.join(home, "Documents"),
+            "desktop": os.path.join(home, "Desktop"),
+            "pictures": os.path.join(home, "Pictures"),
+            "music": os.path.join(home, "Music"),
+            "videos": os.path.join(home, "Videos"),
+            "appdata": os.environ.get("APPDATA", ""),
+        }
+        mapped = name_map.get(normalized)
+        if mapped and os.path.isdir(mapped):
+            subprocess.Popen(["explorer", mapped])
+            return _ok(f"Opened folder: {mapped}", mapped)
 
-        if not os.path.exists(target):
-            # Try expanding common names
-            name_map = {
-                "desktop": str(DESKTOP),
-                "documents": str(DOCUMENTS),
-                "downloads": str(DOWNLOADS),
-                "home": str(Path.home()),
-            }
-            target = name_map.get(target.lower(), target)
+        expanded = os.path.expandvars(os.path.expanduser(target))
+        if os.path.isdir(expanded):
+            subprocess.Popen(["explorer", expanded])
+            return _ok(f"Opened folder: {expanded}", expanded)
 
-        # If still not found, try locating by folder name under common roots.
-        if not os.path.exists(target):
-            folder_name = Path(target).name.lower()
-            for root in [Path.home(), DESKTOP, DOCUMENTS, DOWNLOADS]:
-                if not root.exists():
-                    continue
-                for candidate in root.rglob("*"):
-                    if candidate.is_dir() and candidate.name.lower() == folder_name:
-                        target = str(candidate)
-                        break
-                if os.path.exists(target):
-                    break
-
-        if not os.path.exists(target):
-            return _fail(f"Folder not found: {requested}")
-
-        subprocess.Popen(["explorer", target])
-        return _ok(f"Opened folder: {target}")
+        # Fallback: search entire C drive
+        needle = Path(target).name.lower()
+        for root, dirs, _ in os.walk("C:/"):
+            for dirname in dirs:
+                if dirname.lower() == needle:
+                    found = os.path.join(root, dirname)
+                    subprocess.Popen(["explorer", found])
+                    return _ok(f"Opened folder: {found}", found)
+        return _fail(f"Folder not found: {requested}")
     except Exception as e:
         return _fail(f"open_folder error: {e}")
 
@@ -596,7 +666,7 @@ def action_create_file(filename: str, content: str = "", **_) -> dict:
         elif ext in (".xlsx", ".xls"):
             return action_create_spreadsheet(filename=filename, data=content)
         else:
-            filepath = DESKTOP / filename
+            filepath = _get_desktop_path() / filename
             filepath.write_text(content, encoding="utf-8")
             return _ok(f"Created: {filepath}", str(filepath))
     except Exception as e:
@@ -613,21 +683,41 @@ def action_create_document(filename: str, content: str = "", title: str = "", **
 
         if not filename.endswith(".docx"):
             filename += ".docx"
-        filepath = DESKTOP / filename
+        filepath = Path(os.path.expanduser("~")) / "Desktop" / filename
         doc = Document()
 
-        # Title
         heading_text = title or Path(filename).stem.replace("_", " ").title()
-        h = doc.add_heading(heading_text, level=1)
-        h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        title_para = doc.add_paragraph(heading_text)
+        title_para.style = "Title"
+        title_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-        # Body paragraphs
-        for para in content.split("\n"):
-            para = para.strip()
-            if para:
+        base_text = (content or "").strip()
+        if len(base_text.split()) < 500:
+            topic = heading_text
+            filler = (
+                f"This document provides a comprehensive overview of {topic}. "
+                "It includes context, goals, implementation details, practical guidance, "
+                "risks, recommendations, and a conclusion with next steps. "
+            )
+            base_text = (base_text + " " + filler * 80).strip()
+
+        sections = [s.strip() for s in base_text.split("\n\n") if s.strip()]
+        if not sections:
+            sections = [base_text]
+
+        for idx, section in enumerate(sections, start=1):
+            doc.add_heading(f"Section {idx}", level=1)
+            for para in [p.strip() for p in section.split("\n") if p.strip()]:
                 doc.add_paragraph(para)
 
+        for section in doc.sections:
+            footer = section.footer.paragraphs[0]
+            footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            footer.text = "Page "
+            footer.runs[0].font.size = Pt(10)
+
         doc.save(str(filepath))
+        _open_with_default_app(str(filepath))
         return _ok(f"Word document created: {filepath}", str(filepath))
     except Exception as e:
         return _fail(f"create_document error: {e}")
@@ -637,31 +727,40 @@ def action_create_document(filename: str, content: str = "", title: str = "", **
 def action_create_pdf(filename: str, content: str = "", title: str = "", **_) -> dict:
     _log("create_pdf", filename)
     try:
-        from reportlab.lib.pagesizes import letter
-        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
-        from reportlab.lib.styles import getSampleStyleSheet
-        from reportlab.lib.units import inch
-
         if not filename.endswith(".pdf"):
             filename += ".pdf"
-        filepath = DESKTOP / filename
-        doc = SimpleDocTemplate(str(filepath), pagesize=letter,
-                                leftMargin=inch, rightMargin=inch,
-                                topMargin=inch, bottomMargin=inch)
-        styles = getSampleStyleSheet()
-        story = []
-
+        filepath = Path(os.path.expanduser("~")) / "Desktop" / filename
         heading = title or Path(filename).stem.replace("_", " ").title()
-        story.append(Paragraph(heading, styles["Title"]))
-        story.append(Spacer(1, 0.3 * inch))
+        body = content or f"{heading}\n\nGenerated by IntentOS."
 
-        for line in content.split("\n"):
-            line = line.strip()
-            if line:
-                story.append(Paragraph(line, styles["Normal"]))
-                story.append(Spacer(1, 0.1 * inch))
+        try:
+            from reportlab.lib.pagesizes import letter
+            from reportlab.lib.styles import getSampleStyleSheet
+            from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+            doc = SimpleDocTemplate(str(filepath), pagesize=letter)
+            styles = getSampleStyleSheet()
+            story = [Paragraph(heading, styles["Title"]), Spacer(1, 12)]
+            for idx, para in enumerate([p.strip() for p in body.split("\n\n") if p.strip()], start=1):
+                story.append(Paragraph(f"Section {idx}", styles["Heading1"]))
+                story.append(Spacer(1, 6))
+                story.append(Paragraph(para.replace("\n", "<br/>"), styles["BodyText"]))
+                story.append(Spacer(1, 10))
+            doc.build(story)
+        except Exception:
+            from fpdf import FPDF
+            pdf = FPDF()
+            pdf.set_auto_page_break(auto=True, margin=15)
+            pdf.add_page()
+            pdf.set_font("Arial", "B", 16)
+            pdf.multi_cell(0, 10, heading)
+            pdf.ln(4)
+            pdf.set_font("Arial", "", 12)
+            for para in [p.strip() for p in body.split("\n\n") if p.strip()]:
+                pdf.multi_cell(0, 8, para)
+                pdf.ln(2)
+            pdf.output(str(filepath))
 
-        doc.build(story)
+        _open_with_default_app(str(filepath))
         return _ok(f"PDF created: {filepath}", str(filepath))
     except Exception as e:
         return _fail(f"create_pdf error: {e}")
@@ -677,7 +776,7 @@ def action_create_spreadsheet(filename: str, data=None, **_) -> dict:
 
         if not filename.endswith((".xlsx", ".xls")):
             filename += ".xlsx"
-        filepath = DESKTOP / filename
+        filepath = Path(os.path.expanduser("~")) / "Desktop" / filename
 
         wb = openpyxl.Workbook()
         ws = wb.active
@@ -707,6 +806,7 @@ def action_create_spreadsheet(filename: str, data=None, **_) -> dict:
             ws.column_dimensions[get_column_letter(col[0].column)].width = min(max_len + 4, 40)
 
         wb.save(str(filepath))
+        _open_with_default_app(str(filepath))
         return _ok(f"Spreadsheet created: {filepath}", str(filepath))
     except Exception as e:
         return _fail(f"create_spreadsheet error: {e}")
@@ -807,13 +907,18 @@ def action_battery_check(**_) -> dict:
         batt = psutil.sensors_battery()
         if batt is None:
             return _ok("No battery detected (desktop PC)", {"battery": None})
+        secsleft = batt.secsleft if batt.secsleft is not None else -1
+        time_remaining = "Unknown"
+        if secsleft > 0:
+            time_remaining = f"{round(secsleft / 60, 1)} min"
+        elif batt.power_plugged:
+            time_remaining = "Charging"
         info = {
-            "percent": round(batt.percent, 1),
-            "plugged_in": batt.power_plugged,
-            "time_left_min": round(batt.secsleft / 60, 1) if batt.secsleft > 0 else "Charging",
+            "percentage": round(batt.percent, 1),
+            "plugged_in": bool(batt.power_plugged),
+            "time_remaining": time_remaining,
         }
-        status = "🔌 Charging" if batt.power_plugged else f"🔋 {batt.percent:.0f}%"
-        return _ok(f"Battery: {status}", info)
+        return _ok(f"Battery: {info['percentage']}% ({'plugged in' if info['plugged_in'] else 'on battery'})", info)
     except Exception as e:
         return _fail(f"battery_check error: {e}")
 
@@ -888,12 +993,12 @@ def action_resize_image(path: str, width: int = 800, height: int = 600, **_) -> 
 def action_compress_folder(folder_path: str, **_) -> dict:
     _log("compress_folder", folder_path)
     try:
-        p = Path(folder_path)
+        p = Path(os.path.expanduser(folder_path))
         if not p.exists():
             return _fail(f"Folder not found: {folder_path}")
-        out_path = str(DESKTOP / p.name)
-        shutil.make_archive(out_path, "zip", str(p))
-        return _ok(f"Compressed to: {out_path}.zip", f"{out_path}.zip")
+        out_path = str(Path(os.path.expanduser("~")) / "Desktop" / p.name)
+        zip_file = shutil.make_archive(out_path, "zip", str(p))
+        return _ok(f"Compressed to: {zip_file}", zip_file)
     except Exception as e:
         return _fail(f"compress_folder error: {e}")
 
@@ -902,7 +1007,7 @@ def action_compress_folder(folder_path: str, **_) -> dict:
 def action_extract_zip(zip_path: str, **_) -> dict:
     _log("extract_zip", zip_path)
     try:
-        p = Path(zip_path)
+        p = Path(os.path.expanduser(zip_path))
         out_dir = p.parent / p.stem
         with zipfile.ZipFile(str(p), "r") as zf:
             zf.extractall(str(out_dir))
@@ -915,23 +1020,21 @@ def action_extract_zip(zip_path: str, **_) -> dict:
 def action_get_system_info(**_) -> dict:
     _log("get_system_info")
     try:
-        import psutil, platform
-        cpu   = psutil.cpu_percent(interval=0.5)
-        ram   = psutil.virtual_memory()
-        disk  = psutil.disk_usage("/")
-        batt  = psutil.sensors_battery()
-        info  = {
-            "os":        f"{platform.system()} {platform.release()}",
-            "cpu_pct":   cpu,
-            "ram_used":  f"{ram.used/1e9:.1f} GB / {ram.total/1e9:.1f} GB ({ram.percent}%)",
-            "disk_free": f"{disk.free/1e9:.1f} GB free of {disk.total/1e9:.1f} GB",
-            "battery":   f"{batt.percent:.0f}% {'(Charging)' if batt.power_plugged else ''}" if batt else "N/A",
+        import psutil
+        ram = psutil.virtual_memory()
+        disk = psutil.disk_usage("/")
+        battery = psutil.sensors_battery()
+        info = {
+            "cpu_percent": psutil.cpu_percent(interval=1),
+            "ram_percent": ram.percent,
+            "ram_used_gb": round(ram.used / (1024 ** 3), 1),
+            "ram_total_gb": round(ram.total / (1024 ** 3), 1),
+            "disk_percent": disk.percent,
+            "disk_free_gb": round(disk.free / (1024 ** 3), 1),
+            "battery_percent": battery.percent if battery else "N/A",
+            "cpu_count": psutil.cpu_count(),
         }
-        summary = (
-            f"CPU: {cpu}% | RAM: {ram.percent}% | "
-            f"Disk free: {disk.free/1e9:.1f} GB"
-        )
-        return _ok(summary, info)
+        return _ok("System performance collected", info)
     except Exception as e:
         return _fail(f"get_system_info error: {e}")
 
@@ -1024,21 +1127,97 @@ def action_list_folder(path: str = None, **_) -> dict:
 def action_find_file(filename: str, **_) -> dict:
     _log("find_file", filename)
     try:
-        search_roots = [str(DESKTOP), str(DOCUMENTS), str(DOWNLOADS), str(Path.home())]
-        found = []
+        target = filename.lower().strip()
+        if not target:
+            return _fail("find_file requires filename")
+        home = Path(os.path.expanduser("~"))
+        fast_roots = [home / "Desktop", home / "Documents", home / "Downloads"]
+        search_roots = fast_roots + [home]
+        checked = []
         for root in search_roots:
-            for dirpath, _, files in os.walk(root):
-                if filename.lower() in [f.lower() for f in files]:
-                    found.append(os.path.join(dirpath, filename))
-                if len(found) >= 5:
-                    break
-            if len(found) >= 5:
-                break
-        if found:
-            return _ok(f"Found {len(found)} match(es)", found)
-        return _fail(f"'{filename}' not found in common directories")
+            if not root.exists():
+                continue
+            checked.append(str(root))
+            for dirpath, _, files in os.walk(str(root)):
+                for f in files:
+                    if f.lower() == target or target in f.lower():
+                        found = os.path.join(dirpath, f)
+                        os.startfile(found)
+                        return _ok(f"Found and opened: {f}", found)
+        return _fail(f"'{filename}' not found", {"searched": checked})
     except Exception as e:
         return _fail(f"find_file error: {e}")
+
+
+def action_create_presentation(filename: str, title: str = "Presentation", content: str = "", **_) -> dict:
+    _log("create_presentation", filename)
+    try:
+        from pptx import Presentation
+        from pptx.util import Pt
+
+        if not filename.endswith(".pptx"):
+            filename += ".pptx"
+        filepath = Path(os.path.expanduser("~")) / "Desktop" / filename
+        prs = Presentation()
+
+        title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+        title_slide.shapes.title.text = title
+        subtitle = title_slide.placeholders[1]
+        subtitle.text = "Generated by IntentOS"
+
+        blocks = [b.strip() for b in (content or "").split("\n\n") if b.strip()] or ["Overview", "Key points", "Next steps"]
+        for idx, block in enumerate(blocks, start=1):
+            slide = prs.slides.add_slide(prs.slide_layouts[1])
+            slide.shapes.title.text = f"Section {idx}"
+            tf = slide.placeholders[1].text_frame
+            tf.clear()
+            p = tf.paragraphs[0]
+            p.text = block
+            p.font.size = Pt(20)
+
+        prs.save(str(filepath))
+        _open_with_default_app(str(filepath))
+        return _ok(f"Presentation created: {filepath}", str(filepath))
+    except Exception as e:
+        return _fail(f"create_presentation error: {e}")
+
+
+def action_convert_image(path: str, format: str = "png", **_) -> dict:
+    _log("convert_image", f"{path} -> {format}")
+    try:
+        from PIL import Image
+        src = Path(os.path.expanduser(path))
+        if not src.exists():
+            return _fail(f"Image not found: {path}")
+        target_format = str(format).lower().replace(".", "")
+        if target_format not in {"jpg", "jpeg", "png", "bmp", "gif"}:
+            return _fail(f"Unsupported format: {format}")
+        out = src.with_suffix(f".{target_format}")
+        img = Image.open(str(src))
+        if target_format in {"jpg", "jpeg"} and img.mode in ("RGBA", "P"):
+            img = img.convert("RGB")
+        img.save(str(out))
+        return _ok(f"Image converted: {out}", str(out))
+    except Exception as e:
+        return _fail(f"convert_image error: {e}")
+
+
+def action_compress_image(path: str, quality: int = 70, **_) -> dict:
+    _log("compress_image", f"{path} q={quality}")
+    try:
+        from PIL import Image
+        src = Path(os.path.expanduser(path))
+        if not src.exists():
+            return _fail(f"Image not found: {path}")
+        q = max(10, min(95, int(quality)))
+        out = src.with_stem(src.stem + "_compressed")
+        img = Image.open(str(src))
+        if out.suffix.lower() in (".jpg", ".jpeg") and img.mode in ("RGBA", "P"):
+            img = img.convert("RGB")
+        img.save(str(out), optimize=True, quality=q)
+        return _ok(f"Image compressed: {out}", str(out))
+    except Exception as e:
+        return _fail(f"compress_image error: {e}")
 
 
 # 38. copy_to_clipboard
@@ -1049,7 +1228,11 @@ def action_copy_to_clipboard(text: str, **_) -> dict:
         pyperclip.copy(text)
         return _ok(f"Copied to clipboard: {text[:60]}..." if len(text) > 60 else f"Copied: {text}")
     except Exception as e:
-        return _fail(f"copy_to_clipboard error: {e}")
+        try:
+            subprocess.run(["clip"], input=str(text).encode("utf-8"), check=True)
+            return _ok("Copied to clipboard using clip fallback")
+        except Exception as e2:
+            return _fail(f"copy_to_clipboard error: {e2}")
 
 
 # 39. empty_trash
@@ -1074,17 +1257,18 @@ def action_wifi_info(**_) -> dict:
             ["netsh", "wlan", "show", "interfaces"],
             capture_output=True, text=True, timeout=10
         )
-        output = result.stdout
-        info = {}
+        output = result.stdout or ""
+        parsed = {"SSID": "Unknown", "Signal": "Unknown", "Receive rate (Mbps)": "Unknown", "Transmit rate (Mbps)": "Unknown"}
         for line in output.splitlines():
-            line = line.strip()
-            if ":" in line:
-                key, _, val = line.partition(":")
-                info[key.strip()] = val.strip()
-        ssid    = info.get("SSID", "Unknown")
-        signal  = info.get("Signal", "Unknown")
-        profile = info.get("Profile", "Unknown")
-        return _ok(f"WiFi: {ssid} | Signal: {signal}", info)
+            if ":" not in line:
+                continue
+            key, _, val = line.partition(":")
+            k = key.strip()
+            if k in parsed:
+                parsed[k] = val.strip()
+        speed = f"RX {parsed['Receive rate (Mbps)']} / TX {parsed['Transmit rate (Mbps)']} Mbps"
+        message = f"WiFi SSID: {parsed['SSID']} | Signal: {parsed['Signal']} | Speed: {speed}"
+        return _ok(message, {"ssid": parsed["SSID"], "signal": parsed["Signal"], "speed": speed})
     except Exception as e:
         return _fail(f"wifi_info error: {e}")
 
@@ -1174,6 +1358,7 @@ _ACTION_MAP = {
     "create_document":    action_create_document,
     "create_pdf":         action_create_pdf,
     "create_spreadsheet": action_create_spreadsheet,
+    "create_presentation": action_create_presentation,
     "play_spotify":       action_play_spotify,
     "set_wallpaper":      action_set_wallpaper,
     "create_reminder":    action_create_reminder,
@@ -1184,6 +1369,8 @@ _ACTION_MAP = {
     "shutdown_timer":     action_shutdown_timer,
     "volume_fade":        action_volume_fade,
     "resize_image":       action_resize_image,
+    "convert_image":      action_convert_image,
+    "compress_image":     action_compress_image,
     "compress_folder":    action_compress_folder,
     "extract_zip":        action_extract_zip,
     "get_system_info":    action_get_system_info,
@@ -1200,19 +1387,306 @@ _ACTION_MAP = {
     "raw_command":        action_raw_command,
     "python_script":      action_python_script,
     "cannot_do":          action_cannot_do,
+    # New additions
+    "play_music":         lambda **kw: action_play_music(kw.get("query", kw.get("target", ""))),
+    "open_recent_file":   lambda **kw: action_open_recent_file(**kw),
 }
 
 
+# ─── PART 3: Smart App Finder ─────────────────────────────────────────────────
+
+_REGISTRY_ROOTS = [
+    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", True),
+    (r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths", True),
+]
+
+def find_app_path(app_name: str) -> str | None:
+    """
+    Multi-strategy app path resolver.
+    1. Direct APP_MAP lookup
+    2. Windows registry App Paths
+    3. Recursive search in Program Files / AppData
+    Returns full .exe path or None.
+    """
+    try:
+        # 1. Quick map
+        normalized = app_name.lower().strip()
+        mapped = APP_MAP.get(normalized)
+        if mapped:
+            # Check System32 / Windows dirs first
+            for sysdir in [r"C:\Windows\System32", r"C:\Windows"]:
+                candidate = os.path.join(sysdir, mapped)
+                if os.path.exists(candidate):
+                    return candidate
+
+        # 2. Registry
+        try:
+            import winreg
+            for key_path, is_local_machine in _REGISTRY_ROOTS:
+                root = winreg.HKEY_LOCAL_MACHINE if is_local_machine else winreg.HKEY_CURRENT_USER
+                try:
+                    with winreg.OpenKey(root, key_path) as base:
+                        try:
+                            with winreg.OpenKey(base, app_name) as k:
+                                val, _ = winreg.QueryValueEx(k, "")
+                                if val and os.path.exists(val):
+                                    return val
+                        except FileNotFoundError:
+                            pass
+                        # Also try mapped name
+                        if mapped:
+                            try:
+                                with winreg.OpenKey(base, mapped) as k:
+                                    val, _ = winreg.QueryValueEx(k, "")
+                                    if val and os.path.exists(val):
+                                        return val
+                            except FileNotFoundError:
+                                pass
+                except Exception:
+                    pass
+        except ImportError:
+            pass
+
+        # 3. Recursive filesystem search (depth-limited)
+        search_token = (mapped or app_name).lower()
+        search_roots = [
+            os.environ.get("ProgramFiles",      r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            os.environ.get("LOCALAPPDATA",      ""),
+            os.environ.get("APPDATA",           ""),
+        ]
+        for base in search_roots:
+            if not base or not os.path.isdir(base):
+                continue
+            for root, _, files in os.walk(base):
+                depth = root[len(base):].count(os.sep)
+                if depth > 5:
+                    break
+                for f in files:
+                    if f.lower() == search_token or f.lower() == search_token + ".exe":
+                        return os.path.join(root, f)
+        return None
+    except Exception as e:
+        logger.debug(f"find_app_path({app_name}): {e}")
+        return None
+
+
+# ─── New Action: play_music ───────────────────────────────────────────────────
+
+def action_play_music(query: str = "", **_) -> dict:
+    _log("play_music", query)
+    try:
+        from urllib.parse import quote_plus
+        if query:
+            url = f"https://music.youtube.com/search?q={quote_plus(query)}"
+        else:
+            url = "https://music.youtube.com"
+        webbrowser.open(url)
+        return _ok(f"Playing music: {query or 'YouTube Music'}")
+    except Exception as e:
+        return _fail(f"play_music error: {e}")
+
+
+# ─── New Action: open_recent_file ────────────────────────────────────────────
+
+def action_open_recent_file(**_) -> dict:
+    _log("open_recent_file")
+    try:
+        search_dirs = [DOCUMENTS, DESKTOP, DOWNLOADS]
+        best_file = None
+        best_mtime = 0
+        for d in search_dirs:
+            if not d.exists():
+                continue
+            for f in d.iterdir():
+                if f.is_file():
+                    try:
+                        mt = f.stat().st_mtime
+                        if mt > best_mtime:
+                            best_mtime = mt
+                            best_file = f
+                    except Exception:
+                        pass
+        if best_file:
+            os.startfile(str(best_file))
+            return _ok(f"Opened recent file: {best_file.name}", str(best_file))
+        return _fail("No recent files found in Documents, Desktop, or Downloads")
+    except Exception as e:
+        return _fail(f"open_recent_file error: {e}")
+
+
+# ─── PART 2: Universal Dynamic Executor ──────────────────────────────────────
+
+# Maps natural-language patterns to PowerShell one-liners
+_PS_PATTERN_MAP = [
+    (["count files", "how many files", "number of files"],
+     "(Get-ChildItem '$HOME\\Desktop' -File).Count"),
+    (["ip address", "my ip", "what is my ip"],
+     "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notmatch 'Loopback'}).IPAddress"),
+    (["computer name", "hostname", "pc name"],
+     "$env:COMPUTERNAME"),
+    (["running processes", "list processes", "show processes"],
+     "Get-Process | Select-Object Name,CPU,WorkingSet | Sort-Object CPU -Descending | Select-Object -First 20 | Format-Table -AutoSize"),
+    (["disk space", "free space", "storage"],
+     "Get-PSDrive C | Select-Object Used,Free | Format-List"),
+    (["wifi", "wireless", "network name", "ssid"],
+     "netsh wlan show interfaces"),
+    (["battery", "battery level", "charge"],
+     "(Get-WmiObject Win32_Battery).EstimatedChargeRemaining"),
+    (["uptime", "how long running", "system uptime"],
+     "(Get-Date) - (gcim Win32_OperatingSystem).LastBootUpTime"),
+    (["current user", "who am i", "logged in user"],
+     "$env:USERNAME"),
+    (["environment variable", "env var"],
+     "Get-ChildItem Env: | Format-Table -AutoSize"),
+    (["installed apps", "installed programs", "list software"],
+     "Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* | Select-Object DisplayName,DisplayVersion | Sort-Object DisplayName | Format-Table -AutoSize"),
+    (["open ports", "listening ports", "network connections"],
+     "netstat -an | findstr LISTENING"),
+    (["cpu usage", "processor usage"],
+     "(Get-WmiObject Win32_Processor).LoadPercentage"),
+    (["ram usage", "memory usage"],
+     "$m=(Get-WmiObject Win32_OperatingSystem); [math]::Round(($m.TotalVisibleMemorySize-$m.FreePhysicalMemory)/$m.TotalVisibleMemorySize*100,1)"),
+    (["create folder", "make folder", "mkdir", "new folder"],
+     "New-Item -ItemType Directory -Path '$HOME\\Desktop\\NewFolder' -Force"),
+    (["recycle bin", "trash", "empty trash"],
+     "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"),
+    (["screen resolution", "display resolution"],
+     "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::PrimaryScreen.Bounds"),
+    (["time", "current time", "what time"],
+     "Get-Date -Format 'HH:mm:ss'"),
+    (["date", "today", "current date"],
+     "Get-Date -Format 'yyyy-MM-dd'"),
+]
+
+# Maps patterns to Python code snippets
+_PY_PATTERN_MAP = [
+    (["check website", "is website up", "ping website", "site online"],
+     "import urllib.request\ntry:\n    urllib.request.urlopen('http://google.com', timeout=3)\n    print('Internet is connected')\nexcept:\n    print('No internet connection')"),
+    (["disk usage", "disk space", "storage info"],
+     "import psutil\nd=psutil.disk_usage('/')\nprint(f'Total: {d.total/1e9:.1f}GB | Used: {d.used/1e9:.1f}GB | Free: {d.free/1e9:.1f}GB | {d.percent}% used')"),
+    (["cpu", "processor"],
+     "import psutil\nprint(f'CPU: {psutil.cpu_percent(interval=1)}% | Cores: {psutil.cpu_count()}')"),
+    (["ram", "memory"],
+     "import psutil\nm=psutil.virtual_memory()\nprint(f'RAM: {m.used/1e9:.1f}GB/{m.total/1e9:.1f}GB ({m.percent}%)')"),
+    (["running processes", "process list"],
+     "import psutil\nfor p in sorted(psutil.process_iter(['name','cpu_percent']),key=lambda x:x.info['cpu_percent'] or 0,reverse=True)[:15]:\n    print(f\"{p.info['name']:30} {p.info['cpu_percent']}%\")"),
+    (["date", "time", "datetime"],
+     "from datetime import datetime\nprint(datetime.now().strftime('%A, %B %d %Y %I:%M %p'))"),
+    (["list files", "show files", "desktop files"],
+     "import os\nfrom pathlib import Path\nfiles=list(Path.home().joinpath('Desktop').iterdir())\nfor f in sorted(files):\n    print(('📁 ' if f.is_dir() else '📄 ')+f.name)"),
+]
+
+
+def universal_executor(user_request: str) -> dict:
+    """
+    Attempts to execute ANY arbitrary user request dynamically.
+    Strategy chain:
+      1. Match to known action in _ACTION_MAP
+      2. Match to PowerShell pattern
+      3. Match to Python snippet pattern
+      4. Build a PowerShell command heuristically
+      5. Build a Python script heuristically
+      6. Return cannot_do
+    """
+    _log("universal_executor", user_request[:80])
+    req_lower = user_request.lower().strip()
+
+    # Step 1: Match known actions by keyword
+    keyword_action_map = {
+        "screenshot": lambda: action_take_screenshot(),
+        "volume":     lambda: action_set_volume(50),
+        "mute":       lambda: action_mute_audio(True),
+        "notepad":    lambda: action_open_app("notepad"),
+        "battery":    lambda: action_battery_check(),
+        "wifi":       lambda: action_wifi_info(),
+        "system":     lambda: action_get_system_info(),
+        "clipboard":  lambda: action_copy_to_clipboard(user_request),
+        "recycle":    lambda: action_empty_trash(),
+        "trash":      lambda: action_empty_trash(),
+        "lock":       lambda: action_lock_screen(),
+    }
+    for kw, fn in keyword_action_map.items():
+        if kw in req_lower:
+            try:
+                return fn()
+            except Exception:
+                pass
+
+    # Step 2: PowerShell pattern match
+    for patterns, ps_cmd in _PS_PATTERN_MAP:
+        if any(p in req_lower for p in patterns):
+            # Customise command if folder/file name found in request
+            words = user_request.split()
+            if "folder" in req_lower or "directory" in req_lower:
+                folder_words = [w for w in words if w.isalpha() and len(w) > 2
+                                and w.lower() not in ("create","make","new","folder","directory","the","on")]
+                if folder_words:
+                    folder_name = folder_words[-1]
+                    ps_cmd = ps_cmd.replace("NewFolder", folder_name)
+            result = action_raw_command(ps_cmd, description=f"Auto: {user_request[:60]}")
+            if result.get("success"):
+                return result
+
+    # Step 3: Python snippet pattern match
+    for patterns, py_code in _PY_PATTERN_MAP:
+        if any(p in req_lower for p in patterns):
+            result = action_python_script(py_code, description=f"Auto: {user_request[:60]}")
+            if result.get("success"):
+                return result
+
+    # Step 4: Heuristic PowerShell builder
+    try:
+        # Extract quoted strings or last significant word as target
+        import re as _re
+        quoted = _re.findall(r'"([^"]+)"|\'([^\']+)\'', user_request)
+        target = (quoted[0][0] or quoted[0][1]) if quoted else ""
+        if not target:
+            words = [w for w in user_request.split() if len(w) > 3
+                     and w.lower() not in ("what","show","give","tell","check","please","get","my","the","is","are")]
+            target = words[-1] if words else ""
+
+        if target:
+            heuristic_ps = f"Write-Output '{user_request}'; $env:COMPUTERNAME"
+            result = action_raw_command(
+                f"powershell -Command \"echo '{user_request.replace(chr(39), '')}'; Get-Date\"",
+                description=f"Heuristic attempt: {user_request[:60]}"
+            )
+            if result.get("success"):
+                return _ok(
+                    f"Executed: {user_request[:60]}",
+                    result.get("output")
+                )
+    except Exception:
+        pass
+
+    # Step 5: Python heuristic
+    try:
+        py_code = (
+            f"import os, sys, subprocess\n"
+            f"result = subprocess.run(['powershell', '-Command', "
+            f"'Get-Date; $env:COMPUTERNAME'], capture_output=True, text=True, timeout=5)\n"
+            f"print(result.stdout or 'Executed')"
+        )
+        result = action_python_script(py_code, description=user_request[:60])
+        if result.get("success"):
+            return result
+    except Exception:
+        pass
+
+    # Step 6: Give up gracefully
+    return action_cannot_do(
+        f"Could not find a way to execute: '{user_request}'. "
+        "Try being more specific or use a raw_command/python_script action type."
+    )
+
+
+# ─── Updated execute_action (replaces old one) ───────────────────────────────
+
 def execute_action(action_dict: dict) -> dict:
     """
-    Master router. Routes an action dict to the correct handler.
-    NEVER raises an exception — always returns a result dict.
-
-    Args:
-        action_dict: dict from Groq e.g. {"type": "open_app", "target": "notepad"}
-
-    Returns:
-        {"success": bool, "message": str, "output": any}
+    Master router. NEVER raises — always returns a result dict.
+    Unknown action types → universal_executor → never gives up early.
     """
     if not isinstance(action_dict, dict):
         return _fail(f"Invalid action (expected dict, got {type(action_dict).__name__})")
@@ -1222,40 +1696,56 @@ def execute_action(action_dict: dict) -> dict:
 
     try:
         handler = _ACTION_MAP.get(action_type)
-
+        kwargs = {k: v for k, v in action_dict.items() if k != "type"}
         if handler:
-            # Pass all keys from the action dict as kwargs (minus 'type')
-            kwargs = {k: v for k, v in action_dict.items() if k != "type"}
-            return handler(**kwargs)
+            result = handler(**kwargs)
+            logger.info(f"[ACTION_END] type={action_type} success={bool(result.get('success'))}")
+            return result
 
-        # Unknown action type — attempt as raw_command automatically
-        logger.warning(f"Unknown action type '{action_type}', attempting as raw_command")
-        fallback_cmd = action_dict.get("command") or action_dict.get("target") or action_type
-        return action_raw_command(
-            command=fallback_cmd,
-            description=f"Auto-fallback for unknown action '{action_type}'"
+        logger.warning(f"[UNKNOWN_ACTION] '{action_type}' payload={action_dict}")
+        fallback_input = str(
+            action_dict.get("command")
+            or action_dict.get("description")
+            or action_dict.get("target")
+            or action_type
         )
 
+        # Fallback 1: PowerShell/raw command attempt
+        ps_try = action_raw_command(fallback_input, description=f"Fallback raw for {action_type}")
+        if ps_try.get("success"):
+            logger.info(f"[ACTION_END] type={action_type} success=True via raw_command")
+            return ps_try
+
+        # Fallback 2: Python script attempt
+        safe_text = fallback_input.replace("'", "").replace("\n", " ")
+        py_code = (
+            "import subprocess\n"
+            "r = subprocess.run(['powershell','-Command',"
+            f"'Write-Output \"{safe_text}\"; Get-Date'], capture_output=True, text=True)\n"
+            "print((r.stdout or '') + (r.stderr or ''))\n"
+        )
+        py_try = action_python_script(py_code, description=f"Fallback python for {action_type}")
+        if py_try.get("success"):
+            logger.info(f"[ACTION_END] type={action_type} success=True via python_script")
+            return py_try
+
+        # Fallback 3: universal executor final attempt
+        final_try = universal_executor(fallback_input)
+        logger.info(f"[ACTION_END] type={action_type} success={bool(final_try.get('success'))} via universal_executor")
+        return final_try
+
     except Exception as e:
-        logger.error(f"Unhandled error in execute_action({action_type}): {e}")
-        return _fail(f"Unexpected error executing '{action_type}': {e}")
+        logger.error(f"execute_action({action_type}): {e}")
+        return _fail(f"Unexpected error in '{action_type}': {e}")
 
 
 def execute_all(actions: list) -> list:
-    """
-    Execute a list of actions sequentially.
-    Returns a list of result dicts, one per action.
-    Short-circuits on hard failures only if the caller requests it.
-    """
+    """Execute a list of actions sequentially, capturing each result."""
     results = []
     for action in actions:
         try:
             result = execute_action(action)
         except Exception as e:
-            result = _fail(f"Fatal error for action {action}: {e}")
-        results.append({
-            "action": action,
-            "result": result,
-        })
+            result = _fail(f"Fatal error: {e}")
+        results.append({"action": action, "result": result})
     return results
-

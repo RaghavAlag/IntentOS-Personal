@@ -1,5 +1,250 @@
 {
-  "total_intents": 0,
-  "successful": 0,
-  "history": []
+  "total_intents": 11,
+  "successful": 6,
+  "history": [
+    {
+      "id": "30aa20e9-bfed-4385-b00c-34339507d16b",
+      "timestamp": "2026-04-24 15:36:05",
+      "intent": "play Still Alive video by Samay Raina on YouTube",
+      "actions_taken": [
+        {
+          "type": "search_youtube",
+          "target": "",
+          "status": "completed",
+          "message": "Searching YouTube for: Still Alive Samay Raina",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": true
+      },
+      "success": true,
+      "execution_time": "0.6s"
+    },
+    {
+      "id": "a58efd89-6ace-456d-af55-5e67ebeb5382",
+      "timestamp": "2026-04-24 15:35:44",
+      "intent": "Open Microsoft Store",
+      "actions_taken": [
+        {
+          "type": "open_app",
+          "target": "Microsoft Store",
+          "status": "completed",
+          "message": "Opened Microsoft Store",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": true
+      },
+      "success": true,
+      "execution_time": "0.4s"
+    },
+    {
+      "id": "708b25ac-9e45-4646-840e-5cdec5615d76",
+      "timestamp": "2026-04-24 15:35:26",
+      "intent": "Open Brave browser",
+      "actions_taken": [
+        {
+          "type": "open_app",
+          "target": "Brave",
+          "status": "completed",
+          "message": "Opened Brave",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": true
+      },
+      "success": true,
+      "execution_time": "0.6s"
+    },
+    {
+      "id": "01d2739d-4936-4908-8c36-a4af65795952",
+      "timestamp": "2026-04-24 15:35:11",
+      "intent": "Open Raghav_Alag_Resume file",
+      "actions_taken": [
+        {
+          "type": "open_file",
+          "target": "Raghav_Alag_Resume",
+          "status": "failed",
+          "message": "File not found: Raghav_Alag_Resume",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": false
+      },
+      "success": false,
+      "execution_time": "15.5s"
+    },
+    {
+      "id": "f1dd367d-e63d-4f56-b85d-2b5102b92f41",
+      "timestamp": "2026-04-24 15:34:28",
+      "intent": "Open PDF file named 'raghav resume'",
+      "actions_taken": [
+        {
+          "type": "open_file",
+          "target": "raghav resume.pdf",
+          "status": "failed",
+          "message": "File not found: raghav resume.pdf",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": false
+      },
+      "success": false,
+      "execution_time": "23.9s"
+    },
+    {
+      "id": "d81ae491-ea41-450a-948d-3910db73a124",
+      "timestamp": "2026-04-24 15:33:49",
+      "intent": "Open the downloads folder",
+      "actions_taken": [
+        {
+          "type": "open_folder",
+          "target": "Downloads",
+          "status": "completed",
+          "message": "Opened folder: C:\\Users\\ragha\\Downloads",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": true
+      },
+      "success": true,
+      "execution_time": "1.0s"
+    },
+    {
+      "id": "443ed0d4-52c9-4bc1-9f5a-d427d59bbaed",
+      "timestamp": "2026-04-24 15:04:31",
+      "intent": "Open PDF file",
+      "actions_taken": [
+        {
+          "type": "open_file",
+          "target": "raghav_resume.pdf",
+          "status": "failed",
+          "message": "File not found: raghav_resume.pdf",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": false
+      },
+      "success": false,
+      "execution_time": "30.8s"
+    },
+    {
+      "id": "4d308176-ced6-45c7-a979-4dcc2a31a82b",
+      "timestamp": "2026-04-24 15:02:23",
+      "intent": "remove shutdown task from task scheduler",
+      "actions_taken": [
+        {
+          "type": "raw_command",
+          "target": "schtasks /delete /tn \"shutdown after 30min\" /f",
+          "status": "failed",
+          "message": "deleting the shutdown task",
+          "output": "ERROR: The system cannot find the file specified."
+        }
+      ],
+      "result": {
+        "success": false
+      },
+      "success": false,
+      "execution_time": "1.1s"
+    },
+    {
+      "id": "517488cb-b1eb-4882-9b98-e2a5c81a0d8c",
+      "timestamp": "2026-04-24 15:01:54",
+      "intent": "prevent laptop shutdown",
+      "actions_taken": [
+        {
+          "type": "raw_command",
+          "target": "powercfg /x /standby-timeout-ac 1800",
+          "status": "completed",
+          "message": "setting standby timeout to 30 minutes",
+          "output": "(no output)"
+        },
+        {
+          "type": "raw_command",
+          "target": "powercfg /x /hibernate-timeout-ac 0",
+          "status": "completed",
+          "message": "disabling hibernation",
+          "output": "(no output)"
+        }
+      ],
+      "result": {
+        "success": true
+      },
+      "success": true,
+      "execution_time": "1.4s"
+    },
+    {
+      "id": "6a86157f-d0c2-4485-add6-932a391a92ae",
+      "timestamp": "2026-04-24 14:58:29",
+      "intent": "Wind down and prepare for rest",
+      "actions_taken": [
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume set to 20%",
+          "output": null
+        },
+        {
+          "type": "night_mode",
+          "target": "",
+          "status": "completed",
+          "message": "Night mode enabled (may require sign-out to take full effect)",
+          "output": null
+        },
+        {
+          "type": "shutdown_timer",
+          "target": "",
+          "status": "completed",
+          "message": "Shutdown scheduled in 30 minute(s)",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": true
+      },
+      "success": true,
+      "execution_time": "2.0s"
+    },
+    {
+      "id": "be5d2230-0bc1-4d70-8e0a-7e0804e325a5",
+      "timestamp": "2026-04-24 13:52:08",
+      "intent": "start coding session",
+      "actions_taken": [
+        {
+          "type": "open_app",
+          "target": "VS Code",
+          "status": "completed",
+          "message": "Opened VS Code",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume set to 50%",
+          "output": null
+        },
+        {
+          "type": "open_folder",
+          "target": "projects folder",
+          "status": "failed",
+          "message": "Folder not found: projects folder",
+          "output": null
+        }
+      ],
+      "result": {
+        "success": false
+      },
+      "success": false,
+      "execution_time": "67.5s"
+    }
+  ]
 }
