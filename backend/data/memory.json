@@ -1,0 +1,286 @@
+{
+  "intents": [
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume set to 50%",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "1.0s",
+      "timestamp": "2026-04-24T05:33:52.785035Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and set volume to 50",
+      "message": "Opening Notepad and adjusting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume adjusted to approx 50% (pycaw unavailable, used fallback)",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "0.9s",
+      "timestamp": "2026-04-24T05:34:15.025797Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume adjusted to approx 50% (pycaw unavailable, used fallback)",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "1.1s",
+      "timestamp": "2026-04-24T05:35:42.757857Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume adjusted to approx 50% (pycaw unavailable, used fallback)",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "1.2s",
+      "timestamp": "2026-04-24T05:37:02.820752Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume set to 50%",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "0.8s",
+      "timestamp": "2026-04-24T05:37:15.530178Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume adjusted to approx 50% (pycaw unavailable, used fallback)",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "0.8s",
+      "timestamp": "2026-04-24T05:37:26.471833Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume adjusted to approx 50% (pycaw unavailable, used fallback)",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "0.8s",
+      "timestamp": "2026-04-24T05:37:36.534371Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume set to 50%",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "1.0s",
+      "timestamp": "2026-04-24T05:39:13.169140Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume set to 50%",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "1.1s",
+      "timestamp": "2026-04-24T05:39:26.357332Z"
+    },
+    {
+      "input": "open notepad and set volume to 50",
+      "intent": "Open Notepad and adjust volume",
+      "message": "Opening Notepad and setting the volume to 50 for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        },
+        {
+          "type": "set_volume",
+          "target": "",
+          "status": "completed",
+          "message": "Volume set to 50%",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "0.5s",
+      "timestamp": "2026-04-24T05:39:36.725193Z"
+    },
+    {
+      "input": "open notepad",
+      "intent": "Open Notepad",
+      "message": "Opening Notepad for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "notepad",
+          "status": "completed",
+          "message": "Opened notepad",
+          "output": null
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "1.0s",
+      "timestamp": "2026-04-24T06:01:19.043757Z"
+    },
+    {
+      "input": "open this pc",
+      "intent": "Open This PC",
+      "message": "Opening This PC for you.",
+      "actions": [
+        {
+          "type": "open_app",
+          "target": "explorer",
+          "status": "completed",
+          "message": "Opened explorer",
+          "output": null
+        },
+        {
+          "type": "raw_command",
+          "target": "explorer ::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+          "status": "completed",
+          "message": "opening This PC",
+          "output": "(no output)"
+        }
+      ],
+      "overall_success": true,
+      "execution_time": "3.0s",
+      "timestamp": "2026-04-24T06:01:34.390751Z"
+    }
+  ],
+  "memory": []
+}

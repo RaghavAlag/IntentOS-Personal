@@ -1,0 +1,7 @@
+{
+  "theme": "dark",
+  "volume_default": 50,
+  "notify_on_complete": true,
+  "auto_focus_mode": false,
+  "language": "en"
+}

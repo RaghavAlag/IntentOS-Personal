@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Minus, Square, X, Zap, Menu } from 'lucide-react';
+import { Minus, Square, X, Menu } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 import styles from './TitleBar.module.css';
 
@@ -37,8 +37,7 @@ function TitleBar() {
           <Menu size={16} />
         </button>
         <div className={styles.logo}>
-          <Zap size={16} className={styles.logoIcon} />
-          <span className={styles.logoText}>IntentOS</span>
+          <span className={styles.logoText}>⚡ IntentOS</span>
         </div>
       </div>
 

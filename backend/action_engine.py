@@ -127,31 +127,76 @@ def _find_exe(name: str) -> str | None:
 def action_open_app(target: str, **_) -> dict:
     _log("open_app", target)
     try:
-        resolved = APP_MAP.get(target.lower(), target)
-        if not resolved.endswith(".exe"):
-            resolved += ".exe"
+        app_name = str(target or "").strip()
+        if not app_name:
+            return _fail("open_app requires a target app name")
 
-        # Try direct launch
+        # 1) First try subprocess.Popen(app_name, shell=True)
         try:
-            subprocess.Popen(resolved, shell=True)
-            return _ok(f"Opened {target}")
+            subprocess.Popen(app_name, shell=True)
+            return _ok(f"Opened {app_name}")
         except Exception:
             pass
 
-        # Try os.startfile
-        try:
-            os.startfile(resolved)
-            return _ok(f"Opened {target}")
-        except Exception:
-            pass
+        normalized = app_name.lower().replace(".exe", "").strip()
 
-        # Search common dirs
-        found = _find_exe(resolved)
+        def _recursive_search(roots: list[str], token: str) -> str | None:
+            for root in roots:
+                if not root or not os.path.isdir(root):
+                    continue
+                for dirpath, _, filenames in os.walk(root):
+                    for filename in filenames:
+                        if not filename.lower().endswith(".exe"):
+                            continue
+                        if token in filename.lower():
+                            return os.path.join(dirpath, filename)
+            return None
+
+        # 2) Search Program Files + Program Files (x86) recursively
+        program_files_roots = [
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        ]
+        found = _recursive_search(program_files_roots, normalized)
         if found:
             subprocess.Popen([found], shell=False)
-            return _ok(f"Opened {target} from {found}")
+            return _ok(f"Opened {app_name} from {found}")
 
-        return _fail(f"Could not find or open '{target}'")
+        # 3) Search AppData Local and Roaming recursively
+        appdata_roots = [
+            os.environ.get("LOCALAPPDATA", ""),
+            os.environ.get("APPDATA", ""),
+        ]
+        found = _recursive_search(appdata_roots, normalized)
+        if found:
+            subprocess.Popen([found], shell=False)
+            return _ok(f"Opened {app_name} from {found}")
+
+        # 4) Try Windows registry query for the app name
+        try:
+            reg_cmd = (
+                f'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths" '
+                f'/s /f "{app_name}"'
+            )
+            reg_result = subprocess.run(
+                reg_cmd, shell=True, capture_output=True, text=True, timeout=20
+            )
+            output = (reg_result.stdout or "") + "\n" + (reg_result.stderr or "")
+            candidates = re.findall(r"([A-Za-z]:\\[^\r\n]+?\.exe)", output, flags=re.IGNORECASE)
+            for candidate in candidates:
+                if os.path.exists(candidate):
+                    subprocess.Popen([candidate], shell=False)
+                    return _ok(f"Opened {app_name} from registry path {candidate}")
+        except Exception:
+            pass
+
+        # 5) Final fallback: open online search
+        try:
+            from urllib.parse import quote_plus
+            webbrowser.open(f"https://www.google.com/search?q={quote_plus('open ' + app_name + ' app')}")
+            return _ok(f"Could not launch locally. Opened web search for {app_name}")
+        except Exception as e:
+            return _fail(f"Could not find or open '{app_name}': {e}")
     except Exception as e:
         return _fail(f"open_app error: {e}")
 
@@ -182,21 +227,24 @@ def action_search_youtube(query: str, **_) -> dict:
 # 4. set_volume
 def action_set_volume(value: int = 50, **_) -> dict:
     _log("set_volume", str(value))
+    com_initialized = False
     try:
         value = max(0, min(100, int(value)))
         from comtypes import CLSCTX_ALL
         from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
         import comtypes
 
+        # Force a fresh COM/pycaw endpoint on every call.
+        comtypes.CoInitialize()
+        com_initialized = True
         devices = AudioUtilities.GetSpeakers()
         interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        vol = ctypes.cast(interface, ctypes.POINTER(IAudioEndpointVolume))
-        vol.SetMasterVolumeLevelScalar(value / 100.0, None)
+        endpoint_volume = ctypes.cast(interface, ctypes.POINTER(IAudioEndpointVolume))
+        endpoint_volume.SetMasterVolumeLevelScalar(value / 100.0, None)
         return _ok(f"Volume set to {value}%")
     except Exception:
         # Fallback: nircmd or PowerShell
         try:
-            scalar = int(value * 655.35)
             subprocess.run(
                 ["powershell", f"(New-Object -ComObject WScript.Shell).SendKeys([char]174)"],
                 capture_output=True, timeout=5
@@ -209,6 +257,13 @@ def action_set_volume(value: int = 50, **_) -> dict:
             return _ok(f"Volume adjusted to approx {value}% (pycaw unavailable, used fallback)")
         except Exception as e2:
             return _fail(f"set_volume error: {e2}")
+    finally:
+        if com_initialized:
+            try:
+                import comtypes
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
 
 
 # 5. mute_audio
@@ -235,10 +290,24 @@ def action_mute_audio(mute: bool = True, **_) -> dict:
 
 
 # 6. open_file
-def action_open_file(path: str, **_) -> dict:
-    _log("open_file", path)
+def action_open_file(path: str = None, **kwargs) -> dict:
+    resolved_path = (
+        path
+        or kwargs.get("target")
+        or kwargs.get("filename")
+        or kwargs.get("file")
+        or kwargs.get("filepath")
+    )
+    _log("open_file", str(resolved_path or ""))
     try:
-        p = Path(path)
+        if not resolved_path:
+            return _fail("open_file requires one of: path, target, filename, or file")
+
+        resolved_path = str(resolved_path).strip()
+        if not resolved_path:
+            return _fail("open_file received an empty path/filename")
+
+        p = Path(resolved_path)
         if p.exists():
             os.startfile(str(p))
             return _ok(f"Opened {p.name}")
@@ -250,7 +319,7 @@ def action_open_file(path: str, **_) -> dict:
                 os.startfile(str(matches[0]))
                 return _ok(f"Opened {matches[0]}")
 
-        return _fail(f"File not found: {path}")
+        return _fail(f"File not found: {resolved_path}")
     except Exception as e:
         return _fail(f"open_file error: {e}")
 
@@ -299,27 +368,74 @@ def action_type_text(text: str, **_) -> dict:
 def action_block_sites(sites: list, **_) -> dict:
     _log("block_sites", str(sites))
     HOSTS = r"C:\Windows\System32\drivers\etc\hosts"
-    REDIRECT = "127.0.0.1"
+    try:
+        is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        is_admin = False
+
     try:
         if isinstance(sites, str):
-            sites = [s.strip() for s in sites.split(",")]
-        with open(HOSTS, "a") as f:
-            for site in sites:
-                site = site.strip().lstrip("https://").lstrip("http://").rstrip("/")
-                f.write(f"\n{REDIRECT} {site}")
-                f.write(f"\n{REDIRECT} www.{site}")
-        return _ok(f"Blocked: {', '.join(sites)}")
-    except PermissionError:
-        # Try via PowerShell as admin
+            sites = [s.strip() for s in sites.split(",") if s.strip()]
+        if not isinstance(sites, list):
+            return _fail("block_sites expects a list of sites")
+
+        normalized_sites = []
+        for site in sites:
+            clean = str(site).strip().replace("https://", "").replace("http://", "").rstrip("/")
+            if clean:
+                normalized_sites.append(clean)
+
+        if not normalized_sites:
+            return _fail("No valid sites provided")
+
+        if not is_admin:
+            ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, " ".join(sys.argv), None, 1
+            )
+            return _fail("Not running as admin. Relaunch requested with administrator access.")
+
+        existing_lines = []
         try:
-            entries = " ".join([f"'{REDIRECT} {s}'" for s in sites])
-            cmd = f'powershell -Command "Add-Content -Path \'{HOSTS}\' -Value {entries}" '
-            subprocess.run(cmd, shell=True, capture_output=True)
-            return _ok(f"Blocked (via PowerShell): {', '.join(sites)}")
-        except Exception as e2:
-            return _fail(f"block_sites requires admin rights: {e2}")
+            if os.path.exists(HOSTS):
+                with open(HOSTS, "r", encoding="utf-8", errors="ignore") as f:
+                    existing_lines = [line.rstrip("\n") for line in f.readlines()]
+        except Exception:
+            existing_lines = []
+
+        existing_set = {line.strip().lower() for line in existing_lines if line.strip()}
+        lines_to_add = []
+        for site in normalized_sites:
+            base_line = "127.0.0.1 " + site
+            www_line = "127.0.0.1 www." + site
+            if base_line.lower() not in existing_set:
+                lines_to_add.append(base_line)
+            if www_line.lower() not in existing_set:
+                lines_to_add.append(www_line)
+
+        if lines_to_add:
+            with open(HOSTS, "a", encoding="utf-8") as f:
+                for line in lines_to_add:
+                    f.write(line + "\n")
+
+        print(f"Hosts file written successfully: {HOSTS}")
+        print(f"Added entries: {lines_to_add}")
+        return _ok(f"Blocked: {', '.join(normalized_sites)}", {"added_entries": lines_to_add})
     except Exception as e:
         return _fail(f"block_sites error: {e}")
+
+
+def test_block_sites() -> None:
+    """Simple manual test for hosts-file blocking."""
+    hosts_path = r"C:\Windows\System32\drivers\etc\hosts"
+    result = action_block_sites(["instagram.com"])
+    print("block_sites result:", result)
+    try:
+        with open(hosts_path, "r", encoding="utf-8", errors="ignore") as f:
+            print("----- hosts file content -----")
+            print(f.read())
+            print("----- end hosts file content -----")
+    except Exception as e:
+        print(f"Failed to read hosts file: {e}")
 
 
 # 10. unblock_sites
@@ -327,19 +443,54 @@ def action_unblock_sites(sites: list, **_) -> dict:
     _log("unblock_sites", str(sites))
     HOSTS = r"C:\Windows\System32\drivers\etc\hosts"
     try:
+        is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        is_admin = False
+
+    try:
         if isinstance(sites, str):
-            sites = [s.strip() for s in sites.split(",")]
-        with open(HOSTS, "r") as f:
+            sites = [s.strip() for s in sites.split(",") if s.strip()]
+        if not isinstance(sites, list):
+            return _fail("unblock_sites expects a list of sites")
+
+        normalized_sites = []
+        for site in sites:
+            clean = str(site).strip().replace("https://", "").replace("http://", "").rstrip("/")
+            if clean:
+                normalized_sites.append(clean.lower())
+
+        if not normalized_sites:
+            return _fail("No valid sites provided to unblock")
+
+        if not is_admin:
+            ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, " ".join(sys.argv), None, 1
+            )
+            return _fail("Not running as admin. Relaunch requested with administrator access.")
+
+        with open(HOSTS, "r", encoding="utf-8", errors="ignore") as f:
             lines = f.readlines()
-        filtered = [
-            line for line in lines
-            if not any(site.strip() in line for site in sites)
-        ]
-        with open(HOSTS, "w") as f:
-            f.writelines(filtered)
-        return _ok(f"Unblocked: {', '.join(sites)}")
-    except PermissionError:
-        return _fail("unblock_sites requires administrator privileges")
+
+        before_content = "".join(lines)
+        removed_lines = []
+        kept_lines = []
+        for line in lines:
+            line_lower = line.lower()
+            if any(site in line_lower for site in normalized_sites):
+                removed_lines.append(line.rstrip("\n"))
+            else:
+                kept_lines.append(line)
+
+        with open(HOSTS, "w", encoding="utf-8") as f:
+            f.writelines(kept_lines)
+
+        print(f"Hosts file updated successfully: {HOSTS}")
+        print("----- hosts before -----")
+        print(before_content)
+        print("----- hosts after -----")
+        print("".join(kept_lines))
+        print(f"Removed entries: {removed_lines}")
+        return _ok(f"Unblocked: {', '.join(normalized_sites)}", {"removed_entries": removed_lines})
     except Exception as e:
         return _fail(f"unblock_sites error: {e}")
 
@@ -350,7 +501,8 @@ def action_focus_mode(**_) -> dict:
     results = []
     r1 = action_set_volume(40)
     results.append(r1["message"])
-    r2 = action_block_sites(["instagram.com", "twitter.com", "facebook.com", "netflix.com", "reddit.com"])
+    focus_sites = ["instagram.com", "twitter.com", "facebook.com", "netflix.com", "reddit.com"]
+    r2 = action_block_sites(focus_sites)
     results.append(r2["message"])
     action_send_notification("IntentOS", "🎯 Focus Mode activated! Distractions blocked.")
     return _ok("Focus Mode ON", results)
@@ -374,10 +526,21 @@ def action_take_screenshot(filename: str = None, **_) -> dict:
 
 
 # 13. open_folder
-def action_open_folder(path: str = None, **_) -> dict:
-    _log("open_folder", path or "Desktop")
+def action_open_folder(path: str = None, **kwargs) -> dict:
+    requested = (
+        path
+        or kwargs.get("target")
+        or kwargs.get("folder")
+        or kwargs.get("dirname")
+        or kwargs.get("filename")
+    )
+    _log("open_folder", str(requested or "Desktop"))
     try:
-        target = path or str(DESKTOP)
+        target = str(requested).strip() if requested else str(DESKTOP)
+
+        # Expand env vars and user-home shorthand.
+        target = os.path.expandvars(os.path.expanduser(target))
+
         if not os.path.exists(target):
             # Try expanding common names
             name_map = {
@@ -387,6 +550,23 @@ def action_open_folder(path: str = None, **_) -> dict:
                 "home": str(Path.home()),
             }
             target = name_map.get(target.lower(), target)
+
+        # If still not found, try locating by folder name under common roots.
+        if not os.path.exists(target):
+            folder_name = Path(target).name.lower()
+            for root in [Path.home(), DESKTOP, DOCUMENTS, DOWNLOADS]:
+                if not root.exists():
+                    continue
+                for candidate in root.rglob("*"):
+                    if candidate.is_dir() and candidate.name.lower() == folder_name:
+                        target = str(candidate)
+                        break
+                if os.path.exists(target):
+                    break
+
+        if not os.path.exists(target):
+            return _fail(f"Folder not found: {requested}")
+
         subprocess.Popen(["explorer", target])
         return _ok(f"Opened folder: {target}")
     except Exception as e:

@@ -1,233 +1,177 @@
-/**
- * IntentOS — Electron Main Process
- * Manages app lifecycle, BrowserWindow creation, and Python backend spawning.
- */
-
 const { app, BrowserWindow, ipcMain, shell, Menu, Tray, nativeImage } = require('electron');
 const path = require('path');
-const { spawn } = require('child_process');
-const isDev = require('electron-is-dev');
 const fs = require('fs');
+const { spawn } = require('child_process');
+const isDev = !app.isPackaged;
 
-// ─── State ─────────────────────────────────────────────────────────────────
 let mainWindow = null;
 let tray = null;
-let pythonProcess = null;
+let backend = null;
+let isQuiting = false;
+
 const BACKEND_PORT = process.env.FLASK_PORT || 5000;
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`;
+const ROOT_DIR = path.join(__dirname, '..');
 
-// ─── Python Backend ─────────────────────────────────────────────────────────
-
-/**
- * Resolve the path to the Python backend entry point.
- * In production, the backend is bundled as an extraResource.
- */
-function getBackendPath() {
-  if (isDev) {
-    return path.join(__dirname, '..', 'backend', 'app.py');
-  }
-  return path.join(process.resourcesPath, 'backend', 'app.py');
+const singleLock = app.requestSingleInstanceLock();
+if (!singleLock) {
+  app.quit();
+  process.exit(0);
 }
 
-/**
- * Resolve the Python executable path.
- * In production, we use a bundled Python or system Python.
- */
-function getPythonPath() {
-  if (isDev) {
-    const venvPaths = [
-      path.join(__dirname, '..', 'backend', 'venv', 'Scripts', 'python.exe'),
-      path.join(__dirname, '..', 'backend', 'venv', 'bin', 'python'),
-    ];
-    for (const p of venvPaths) {
-      if (fs.existsSync(p)) return p;
-    }
-    return 'python';
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
   }
-  return path.join(process.resourcesPath, 'python', 'python.exe');
-}
+});
 
-function startPythonBackend() {
-  const pythonPath = getPythonPath();
-  const backendPath = getBackendPath();
+function startBackend() {
+  if (backend) return;
+  const backendScript = isDev
+    ? path.join('backend', 'app.py')
+    : path.join(process.resourcesPath, 'backend', 'app.py');
+  const args = [backendScript];
 
-  console.log(`[IntentOS] Starting Python backend: ${pythonPath} ${backendPath}`);
-
-  pythonProcess = spawn(pythonPath, [backendPath], {
-    env: {
-      ...process.env,
-      FLASK_HOST: '127.0.0.1',
-      FLASK_PORT: String(BACKEND_PORT),
-    },
+  // Requested launch pattern: spawn('python', ['backend/app.py'])
+  backend = spawn('python', args, {
+    cwd: isDev ? ROOT_DIR : process.resourcesPath,
+    env: { ...process.env, FLASK_HOST: '127.0.0.1', FLASK_PORT: String(BACKEND_PORT) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-  pythonProcess.stdout.on('data', (data) => {
-    console.log(`[Backend] ${data.toString().trim()}`);
-  });
-
-  pythonProcess.stderr.on('data', (data) => {
-    console.error(`[Backend ERR] ${data.toString().trim()}`);
-  });
-
-  pythonProcess.on('close', (code) => {
-    console.log(`[IntentOS] Python backend exited with code: ${code}`);
-    pythonProcess = null;
-  });
-
-  pythonProcess.on('error', (err) => {
-    console.error('[IntentOS] Failed to start Python backend:', err);
+  backend.stdout.on('data', (d) => console.log(`[Backend] ${String(d).trim()}`));
+  backend.stderr.on('data', (d) => console.error(`[Backend ERR] ${String(d).trim()}`));
+  backend.on('close', () => {
+    backend = null;
   });
 }
 
-function stopPythonBackend() {
-  if (pythonProcess) {
-    console.log('[IntentOS] Stopping Python backend...');
-    pythonProcess.kill('SIGTERM');
-    pythonProcess = null;
+function stopBackend() {
+  if (backend) {
+    backend.kill('SIGTERM');
+    backend = null;
   }
 }
 
-// ─── Window ─────────────────────────────────────────────────────────────────
+function showWindow() {
+  if (!mainWindow) return;
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function hideWindow() {
+  if (!mainWindow) return;
+  mainWindow.hide();
+}
 
 function createWindow() {
-  const iconPath = path.join(__dirname, '..', 'assets', 'icon.png');
-
+  const iconPath = path.join(ROOT_DIR, 'assets', 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
-    minWidth: 900,
-    minHeight: 600,
-    frame: false,           // Custom titlebar
-    transparent: false,
-    backgroundColor: '#0a0a0f',
+    center: true,
+    frame: false,
+    show: false,
+    opacity: 0,
+    backgroundColor: '#0b0b10',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      webSecurity: !isDev,
     },
-    show: false,            // Show after ready-to-show
-    titleBarStyle: 'hidden',
   });
 
-  // Load the React app
-  const startUrl = isDev
+  const targetUrl = isDev
     ? 'http://localhost:3000'
-    : `file://${path.join(__dirname, '..', 'build', 'index.html')}`;
+    : `file://${path.join(ROOT_DIR, 'build', 'index.html')}`;
+  mainWindow.loadURL(targetUrl);
 
-  mainWindow.loadURL(startUrl);
-
-  // Gracefully show the window
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
-    if (isDev) {
-      mainWindow.webContents.openDevTools({ mode: 'detach' });
+    let opacity = 0;
+    const fade = setInterval(() => {
+      opacity += 0.1;
+      mainWindow.setOpacity(Math.min(opacity, 1));
+      if (opacity >= 1) clearInterval(fade);
+    }, 20);
+  });
+
+  // Minimize-to-tray behavior.
+  mainWindow.on('minimize', (event) => {
+    event.preventDefault();
+    hideWindow();
+  });
+
+  // Closing window hides to tray unless quitting.
+  mainWindow.on('close', (event) => {
+    if (!isQuiting) {
+      event.preventDefault();
+      hideWindow();
     }
   });
 
-  // Open external links in system browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
   });
 
-  mainWindow.on('closed', () => {
-    mainWindow = null;
-  });
-
-  // Custom menu (disable default menu)
   Menu.setApplicationMenu(null);
 }
 
-// ─── System Tray ────────────────────────────────────────────────────────────
-
 function createTray() {
-  const iconPath = path.join(__dirname, '..', 'assets', 'tray-icon.png');
-  const icon = fs.existsSync(iconPath)
-    ? nativeImage.createFromPath(iconPath)
+  const trayPath = path.join(ROOT_DIR, 'assets', 'tray-icon.png');
+  const fallbackPath = path.join(ROOT_DIR, 'assets', 'icon.png');
+  const trayIconPath = fs.existsSync(trayPath) ? trayPath : fallbackPath;
+  const trayImage = fs.existsSync(trayIconPath)
+    ? nativeImage.createFromPath(trayIconPath)
     : nativeImage.createEmpty();
 
-  tray = new Tray(icon);
-  tray.setToolTip('IntentOS — AI Desktop Automation');
-
-  const contextMenu = Menu.buildFromTemplate([
-    {
-      label: 'Show IntentOS',
-      click: () => {
-        if (mainWindow) {
-          mainWindow.show();
-          mainWindow.focus();
-        }
-      },
-    },
+  tray = new Tray(trayImage);
+  tray.setToolTip('IntentOS');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Show', click: showWindow },
+    { label: 'Hide', click: hideWindow },
     { type: 'separator' },
     {
       label: 'Quit',
       click: () => {
+        isQuiting = true;
         app.quit();
       },
     },
-  ]);
+  ]));
 
-  tray.setContextMenu(contextMenu);
-  tray.on('double-click', () => {
-    if (mainWindow) {
-      mainWindow.show();
-      mainWindow.focus();
-    }
-  });
+  tray.on('double-click', showWindow);
 }
 
-// ─── IPC Handlers ────────────────────────────────────────────────────────────
-
-/** Window controls from the custom titlebar */
 ipcMain.on('window:minimize', () => mainWindow?.minimize());
 ipcMain.on('window:maximize', () => {
-  if (mainWindow?.isMaximized()) {
-    mainWindow.unmaximize();
-  } else {
-    mainWindow?.maximize();
-  }
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
 });
 ipcMain.on('window:close', () => mainWindow?.close());
-ipcMain.handle('window:isMaximized', () => mainWindow?.isMaximized());
-
-/** Open a URL in the system default browser */
+ipcMain.handle('window:isMaximized', () => !!mainWindow?.isMaximized());
 ipcMain.on('open:external', (_, url) => shell.openExternal(url));
-
-/** Provide backend URL to renderer */
 ipcMain.handle('get:backendUrl', () => BACKEND_URL);
 
-// ─── App Lifecycle ────────────────────────────────────────────────────────────
-
 app.whenReady().then(() => {
-  startPythonBackend();
+  startBackend();
   createWindow();
   createTray();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
-  });
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
 });
 
 app.on('before-quit', () => {
-  stopPythonBackend();
+  isQuiting = true;
+  stopBackend();
 });
 
-// Security: Prevent new windows
-app.on('web-contents-created', (_, contents) => {
-  contents.on('new-window', (event) => {
+app.on('window-all-closed', (event) => {
+  if (!isQuiting) {
     event.preventDefault();
-  });
+  }
 });
